@@ -1,0 +1,20 @@
+[package]
+name = "pequliar-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# A plugin is a C-style dynamic library that the DAW loads while it runs.
+crate-type = ["cdylib"]
+
+[dependencies]
+pequliar-dsp = { path = "../pequliar-dsp" }
+
+[dependencies.nice-plug]
+version = "0.4.2"
+# The defaults add VST3 and a custom interface. We need neither yet.
+default-features = false
+# In debug builds, stop the program if the audio thread allocates memory.
+features = ["assert_process_allocs"]
