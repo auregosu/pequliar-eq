@@ -3,12 +3,13 @@
 
 //! Runs the bands on the audio, following the parameters.
 
-use pequliar_dsp::{Band, Cascade, FilterSettings, Meter, Placement};
+use pequliar_dsp::Meter;
 
 use crate::{
     listen::Listener,
     params::{BAND_COUNT, EqParams},
     ramp::Ramp,
+    runner::Runner,
     shared::Shared,
 };
 
@@ -21,9 +22,7 @@ const RAMP_TIME: f64 = 0.01;
 
 pub struct Engine {
     sample_rate: f64,
-    bands: [Band; BAND_COUNT],
-    /// What each band is running now, or `None` if it does nothing.
-    applied: [Option<(FilterSettings, Placement)>; BAND_COUNT],
+    bands: [Runner; BAND_COUNT],
     /// 1 when the EQ is on, 0 when it is bypassed.
     wet: Ramp,
     /// 1 normally, -1 when the phase is inverted.
@@ -37,7 +36,6 @@ impl Default for Engine {
         Self {
             sample_rate: 48_000.0,
             bands: Default::default(),
-            applied: [None; BAND_COUNT],
             wet: Ramp::at(1.0),
             polarity: Ramp::at(1.0),
             listener: Listener::default(),
@@ -49,9 +47,7 @@ impl Default for Engine {
 impl Engine {
     pub fn set_sample_rate(&mut self, sample_rate: f64) {
         self.sample_rate = sample_rate;
-        self.applied = [None; BAND_COUNT];
         for band in &mut self.bands {
-            *band = Band::default();
             band.set_sample_rate(sample_rate);
         }
         self.listener.set_sample_rate(sample_rate);
@@ -61,7 +57,7 @@ impl Engine {
     /// Forgets old audio and jumps straight to the current parameters.
     pub fn reset(&mut self, params: &EqParams) {
         self.follow(params, 0);
-        self.bands.iter_mut().for_each(Band::reset);
+        self.bands.iter_mut().for_each(Runner::reset);
         self.wet.finish();
         self.polarity.finish();
         self.listener.set_sample_rate(self.sample_rate);
@@ -71,8 +67,15 @@ impl Engine {
     pub fn process(&mut self, params: &EqParams, shared: &Shared, frames: &mut [[f64; 2]]) {
         let samples = frames.len() as u32;
         self.follow(params, samples);
-        self.listener
-            .follow(shared.listen.get(samples), self.sample_rate, samples);
+
+        let wanted = shared.listen.get(samples);
+        // A bypassed EQ changes nothing, so then there is only the range.
+        let band = wanted
+            .and_then(|wanted| wanted.band)
+            .filter(|_| !params.bypass.value())
+            .and_then(|index| Some((index, self.bands[index].applied()?)));
+        let range = wanted.map(|wanted| wanted.range);
+        self.listener.follow(range, band, self.sample_rate, samples);
 
         if shared.take_restart_integrated() {
             self.meter.restart_integrated();
@@ -107,33 +110,13 @@ impl Engine {
     }
 
     fn follow(&mut self, params: &EqParams, samples: u32) {
-        for ((params, band), applied) in params
-            .bands
-            .iter()
-            .zip(&mut self.bands)
-            .zip(&mut self.applied)
-        {
+        for (params, band) in params.bands.iter().zip(&mut self.bands) {
             // Advance unused bands too, so they are ready when switched on.
             let settings = params.advance(samples);
             let wanted = params
                 .is_active()
-                .then(|| (settings, Placement::from(params.placement.value())));
-            if wanted == *applied {
-                continue;
-            }
-
-            let same_kind = match (&wanted, &*applied) {
-                (Some((new, _)), Some((old, _))) => {
-                    new.shape == old.shape && new.slope == old.slope
-                }
-                _ => false,
-            };
-            let (cascade, placement) = match wanted {
-                Some((settings, placement)) => (settings.design(self.sample_rate), placement),
-                None => (Cascade::default(), Placement::Stereo),
-            };
-            band.set_filter(cascade, placement, same_kind);
-            *applied = wanted;
+                .then(|| (settings, params.placement.value().into()));
+            band.follow(wanted, self.sample_rate);
         }
 
         let step = 1.0 / (RAMP_TIME * self.sample_rate);

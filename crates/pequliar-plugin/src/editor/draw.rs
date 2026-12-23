@@ -3,10 +3,12 @@
 
 //! Draws the graph. Nothing here reacts to the mouse.
 
+use std::f32::consts::{FRAC_PI_2, PI};
+
 use egui::{
     Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
-use pequliar_dsp::{Cascade, FrequencyRange, Placement};
+use pequliar_dsp::{Cascade, FrequencyRange, Placement, Shape as FilterShape};
 
 use super::{
     graph::Spectra,
@@ -23,6 +25,8 @@ pub struct DrawnBand {
     index: usize,
     placement: Placement,
     is_on: bool,
+    /// An all-pass only changes the phase, so its gain says nothing.
+    is_all_pass: bool,
     handle: Pos2,
     cascade: Cascade,
 }
@@ -33,6 +37,7 @@ impl DrawnBand {
             index,
             placement: band.placement.value().into(),
             is_on: band.on.value(),
+            is_all_pass: band.filter_shape() == FilterShape::AllPass,
             handle: scale.handle(band),
             cascade: band.target().design(scale.sample_rate),
         }
@@ -72,14 +77,8 @@ fn silent_part(painter: &Painter, scale: &Scale) {
 
 fn grid(painter: &Painter, scale: &Scale) {
     let area = scale.area;
-    let label = |position: Pos2, align: Align2, text: String, size: f32| {
-        painter.text(
-            position,
-            align,
-            text,
-            FontId::proportional(size),
-            theme::DIM,
-        );
+    let label = |position: Pos2, align: Align2, text: String, size: f32, color: Color32| {
+        painter.text(position, align, text, FontId::proportional(size), color);
     };
 
     for decade in [10.0, 100.0, 1_000.0, 10_000.0, 100_000.0] {
@@ -101,6 +100,7 @@ fn grid(painter: &Painter, scale: &Scale) {
                     Align2::CENTER_BOTTOM,
                     text,
                     12.5,
+                    theme::DIM,
                 );
             }
         }
@@ -126,6 +126,7 @@ fn grid(painter: &Painter, scale: &Scale) {
             Align2::RIGHT_BOTTOM,
             text,
             10.0,
+            theme::CURVE,
         );
     }
 }
@@ -191,16 +192,19 @@ pub fn bands(
             .collect()
     };
 
-    for band in bands {
-        if selected.contains(band.index) || hovered == Some(band.index) {
-            let color = theme::band_color(band.index);
-            let points = curve(&[band]);
-            fill_to(painter, &points, scale.y(0.0), color.gamma_multiply(0.18));
-            painter.add(Shape::line(
-                points,
-                Stroke::new(1.0, color.gamma_multiply(0.7)),
-            ));
-        }
+    // The curves of these are also drawn separately.
+    let (all_passes, others): (Vec<&DrawnBand>, Vec<&DrawnBand>) = bands
+        .iter()
+        .filter(|band| selected.contains(band.index) || hovered == Some(band.index))
+        .partition(|band| band.is_all_pass);
+    for band in others {
+        let color = theme::band_color(band.index);
+        let points = curve(&[band]);
+        fill_to(painter, &points, scale.y(0.0), color.gamma_multiply(0.18));
+        painter.add(Shape::line(
+            points,
+            Stroke::new(1.0, color.gamma_multiply(0.7)),
+        ));
     }
 
     // What each part of the stereo signal goes through. Usually that is the
@@ -226,9 +230,56 @@ pub fn bands(
         }
     }
 
+    phases(painter, scale, &all_passes);
+
     for band in bands {
         let is_selected = selected.contains(band.index);
         handle(painter, band, is_selected, hovered == Some(band.index));
+    }
+}
+
+/// Shows how far each frequency is turned by all-pass bands, with a scale in
+/// degrees on the left.
+fn phases(painter: &Painter, scale: &Scale, bands: &[&DrawnBand]) {
+    let phase = |band: &DrawnBand, frequency: f32| {
+        let phase = band
+            .cascade
+            .all_pass_phase_at(scale.sample_rate, frequency.into());
+        phase as f32
+    };
+    // The whole turn, which is complete at the highest frequency.
+    let whole = |band: &DrawnBand| phase(band, scale.highest_audible());
+    let Some(most) = bands.iter().map(|band| whole(band)).reduce(f32::min) else {
+        return;
+    };
+
+    // The scale uses the grid lines around 0 dB. A band has done half of its turn
+    // at its own frequency, so the curve with the largest turn goes through its
+    // handle.
+    let line = scale.gain_range / 3.0;
+    let y = |phase: f32| scale.y(line - 2.0 * line * phase / most);
+    let scale_color = match bands {
+        [band] => theme::band_color(band.index),
+        _ => theme::TEXT,
+    };
+    for (name, share) in [("Phase ", 0.0), ("", 0.5), ("", 1.0)] {
+        let phase = most * share;
+        painter.text(
+            pos2(scale.area.left() + 4.0, y(phase) - 1.0),
+            Align2::LEFT_BOTTOM,
+            format!("{name}{:.0}°", phase + 0.0),
+            FontId::proportional(10.0),
+            scale_color,
+        );
+    }
+
+    for band in bands {
+        let points: Vec<Pos2> = scale
+            .columns()
+            .map(|x| pos2(x, y(phase(band, scale.frequency(x)))))
+            .collect();
+        let stroke = Stroke::new(1.5, theme::band_color(band.index));
+        painter.extend(Shape::dashed_line(&points, stroke, 5.0, 3.0));
     }
 }
 
@@ -362,6 +413,41 @@ pub fn bypassed(painter: &Painter, area: Rect) {
     let border = Stroke::new(2.0, theme::WARNING);
     painter.rect(label, 8.0, theme::GRAPH, border, StrokeKind::Inside);
     painter.galley(label.min + vec2(24.0, 10.0), text, theme::WARNING);
+}
+
+/// The box for the settings of a band. Its top edge rises by `bump` in the middle.
+pub fn panel(painter: &Painter, area: Rect, bump: f32) {
+    const RADIUS: f32 = 12.0;
+    /// How wide the bump is, compared to the box.
+    const BUMP_WIDTH: f32 = 0.55;
+
+    // From left to right, how far the edge is from the left side and how much the
+    // rounded corners take away from the height.
+    let corner = (0..=12).map(|step| {
+        let angle = FRAC_PI_2 * step as f32 / 12.0;
+        (RADIUS * (1.0 - angle.cos()), RADIUS * (1.0 - angle.sin()))
+    });
+    let between = area.width() - 2.0 * RADIUS;
+    let straight = (1..100).map(|step| (RADIUS + between * step as f32 / 100.0, 0.0));
+    let mirrored = corner.clone().rev().map(|(x, y)| (area.width() - x, y));
+    let edge: Vec<(f32, f32)> = corner.chain(straight).chain(mirrored).collect();
+
+    let raised = |x: f32| {
+        let from_middle = (x / area.width() - 0.5) / (BUMP_WIDTH / 2.0);
+        bump * (1.0 + (PI * from_middle.clamp(-1.0, 1.0)).cos()) / 2.0
+    };
+    let top = edge
+        .iter()
+        .map(|(x, y)| area.min + vec2(*x, y + bump - raised(*x)));
+    let bottom = edge.iter().map(|(x, y)| area.left_bottom() + vec2(*x, -y));
+    let (top, bottom): (Vec<Pos2>, Vec<Pos2>) = (top.collect(), bottom.collect());
+
+    let fill = theme::PANEL.gamma_multiply(0.95);
+    fill_to(painter, &top, area.center().y, fill);
+    fill_to(painter, &bottom, area.center().y, fill);
+    let outline = top.into_iter().chain(bottom.into_iter().rev()).collect();
+    let border = Stroke::new(1.0, theme::GRID_CENTER);
+    painter.add(Shape::closed_line(outline, border));
 }
 
 /// Fills the space between a curve and a horizontal line.

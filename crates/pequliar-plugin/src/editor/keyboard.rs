@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Aureliusz Litwin
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Finds out whether Shift and Ctrl are held.
+//! Finds out whether Shift, Ctrl and Alt are held.
 //!
 //! A window only hears about keys while it has the keyboard, and the DAW often
 //! has it instead. So on Linux this asks the display server directly.
@@ -12,6 +12,7 @@ use egui::{Id, Ui};
 struct Held {
     shift: bool,
     ctrl: bool,
+    alt: bool,
 }
 
 #[derive(Default)]
@@ -44,6 +45,7 @@ impl Keyboard {
                 ui.input(|input| Held {
                     shift: input.modifiers.shift,
                     ctrl: input.modifiers.ctrl,
+                    alt: input.modifiers.alt,
                 })
             })
         };
@@ -56,9 +58,14 @@ pub fn shift_held(ui: &Ui) -> bool {
     held(ui).shift
 }
 
-/// Ctrl makes everything move in finer steps.
+/// Ctrl keeps a dragged band on one axis, and is part of shortcuts.
 pub fn ctrl_held(ui: &Ui) -> bool {
     held(ui).ctrl
+}
+
+/// Alt makes everything move in finer steps.
+pub fn alt_held(ui: &Ui) -> bool {
+    held(ui).alt
 }
 
 fn held(ui: &Ui) -> Held {
@@ -97,6 +104,7 @@ mod server {
             Some(Held {
                 shift: keys.contains(KeyButMask::SHIFT),
                 ctrl: keys.contains(KeyButMask::CONTROL),
+                alt: keys.contains(KeyButMask::MOD1),
             })
         }
     }

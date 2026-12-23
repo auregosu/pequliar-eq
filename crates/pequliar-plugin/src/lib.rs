@@ -15,6 +15,7 @@ mod listen;
 mod params;
 mod ramp;
 mod reaper;
+mod runner;
 mod shared;
 
 use editor::EqEditor;

@@ -8,8 +8,10 @@
 
 mod common;
 
+use std::f64::consts::TAU;
+
 use common::measure_db;
-use pequliar_dsp::{FilterSettings, Shape, Slope};
+use pequliar_dsp::{Biquad, FilterSettings, Shape, Slope};
 
 const SLOPES: [Slope; 7] = [
     Slope::Db6,
@@ -233,6 +235,61 @@ fn extreme_settings_stay_stable() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// The phase of a filter's response at `frequency`, in degrees, from its reaction
+/// to a single click. Between -180 and 180.
+fn measure_phase(settings: &FilterSettings, sample_rate: f64, frequency: f64) -> f64 {
+    let cascade = settings.design(sample_rate);
+    let mut memories = vec![Biquad::default(); cascade.sections().len()];
+    let (mut real, mut imaginary) = (0.0, 0.0);
+    for n in 0..sample_rate as usize {
+        let mut sample = if n == 0 { 1.0 } else { 0.0 };
+        for (memory, section) in memories.iter_mut().zip(cascade.sections()) {
+            sample = memory.process(section, sample);
+        }
+        let angle = TAU * frequency * n as f64 / sample_rate;
+        real += sample * angle.cos();
+        imaginary -= sample * angle.sin();
+    }
+    imaginary.atan2(real).to_degrees()
+}
+
+#[test]
+fn all_pass_phase_is_right_and_never_jumps() {
+    let sample_rate = 48_000.0;
+    for (slope, whole) in [
+        (Slope::Db6, -180.0),
+        (Slope::Db12, -360.0),
+        (Slope::Db24, -720.0),
+        (Slope::Db96, -2_880.0),
+    ] {
+        for (frequency, q) in [(50.0, 1.0), (1_000.0, 0.1), (1_000.0, 8.0), (15_000.0, 1.0)] {
+            let settings = FilterSettings {
+                shape: Shape::AllPass,
+                slope,
+                frequency,
+                gain_db: 0.0,
+                q,
+            };
+            let cascade = settings.design(sample_rate);
+            let phase = |frequency| cascade.all_pass_phase_at(sample_rate, frequency);
+            for at in [40.0, 200.0, 900.0, 5_000.0, 17_000.0] {
+                let turns = (phase(at) - measure_phase(&settings, sample_rate, at)) / 360.0;
+                assert!(
+                    (turns - turns.round()).abs() < 1e-4,
+                    "{settings:?} at {at} Hz"
+                );
+            }
+
+            assert!((phase(frequency) - whole / 2.0).abs() < 1e-6);
+            assert!((phase(sample_rate / 2.0) - whole).abs() < 1e-6);
+            let steps: Vec<f64> = (0..=24_000).map(|hz| phase(f64::from(hz))).collect();
+            assert!(steps[0].abs() < 1e-6);
+            // Always further down, so it never starts again after a full turn.
+            assert!(steps.is_sorted_by(|before, after| after <= before));
         }
     }
 }

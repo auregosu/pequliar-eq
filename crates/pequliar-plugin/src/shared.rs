@@ -122,28 +122,44 @@ impl Shared {
     }
 }
 
-/// Which part of the spectrum the user wants to hear on its own.
+/// What the user wants to hear on its own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Listen {
+    pub range: FrequencyRange,
+    /// The index of the band that changes the sound first, if any.
+    pub band: Option<usize>,
+}
+
+/// How the interface asks for a [`Listen`].
 #[derive(Default)]
 pub struct ListenRequest {
     /// Both ends as `f32` bits, in one number so that they always belong
     /// together. Zero means that the user wants to hear the normal output.
     range: AtomicU64,
+    /// The index of the band plus one, or zero for no band. If this comes a
+    /// moment later than the range, nobody hears it, because both change softly.
+    band: AtomicUsize,
     /// How many samples ago the interface last asked.
     age: AtomicU32,
 }
 
 impl ListenRequest {
     /// The interface calls this for every frame that it draws.
-    pub fn set(&self, range: Option<FrequencyRange>) {
+    pub fn set(&self, listen: Option<Listen>) {
+        let band = listen.and_then(|listen| listen.band);
+        self.band
+            .store(band.map_or(0, |index| index + 1), Ordering::Relaxed);
         let bits = |frequency: f64| u64::from((frequency as f32).to_bits());
-        let range = range.map_or(0, |range| bits(range.low) << 32 | bits(range.high));
+        let range = listen.map_or(0, |Listen { range, .. }| {
+            bits(range.low) << 32 | bits(range.high)
+        });
         self.range.store(range, Ordering::Relaxed);
         self.age.store(0, Ordering::Relaxed);
     }
 
     /// Only the audio thread may call this. `samples` is the time since the
     /// last call.
-    pub fn get(&self, samples: u32) -> Option<FrequencyRange> {
+    pub fn get(&self, samples: u32) -> Option<Listen> {
         let range = self.range.load(Ordering::Relaxed);
         if range == 0 {
             return None;
@@ -153,9 +169,12 @@ impl ListenRequest {
             return None;
         }
         let frequency = |bits: u64| f64::from(f32::from_bits(bits as u32));
-        Some(FrequencyRange {
-            low: frequency(range >> 32),
-            high: frequency(range),
+        Some(Listen {
+            range: FrequencyRange {
+                low: frequency(range >> 32),
+                high: frequency(range),
+            },
+            band: self.band.load(Ordering::Relaxed).checked_sub(1),
         })
     }
 }
@@ -202,9 +221,12 @@ impl Tap {
 mod tests {
     use super::*;
 
-    const RANGE: FrequencyRange = FrequencyRange {
-        low: 500.0,
-        high: f64::INFINITY,
+    const LISTEN: Listen = Listen {
+        range: FrequencyRange {
+            low: 500.0,
+            high: f64::INFINITY,
+        },
+        band: Some(0),
     };
 
     #[test]
@@ -238,8 +260,14 @@ mod tests {
     fn a_request_arrives_and_can_be_withdrawn() {
         let request = ListenRequest::default();
         assert_eq!(request.get(16), None);
-        request.set(Some(RANGE));
-        assert_eq!(request.get(16), Some(RANGE));
+        request.set(Some(LISTEN));
+        assert_eq!(request.get(16), Some(LISTEN));
+        let without_band = Listen {
+            band: None,
+            ..LISTEN
+        };
+        request.set(Some(without_band));
+        assert_eq!(request.get(16), Some(without_band));
         request.set(None);
         assert_eq!(request.get(16), None);
     }
@@ -247,11 +275,11 @@ mod tests {
     #[test]
     fn a_forgotten_request_ends_by_itself() {
         let request = ListenRequest::default();
-        request.set(Some(RANGE));
-        assert_eq!(request.get(LISTEN_TIMEOUT), Some(RANGE));
+        request.set(Some(LISTEN));
+        assert_eq!(request.get(LISTEN_TIMEOUT), Some(LISTEN));
         // Asking again keeps it going.
-        request.set(Some(RANGE));
-        assert_eq!(request.get(LISTEN_TIMEOUT + 1), Some(RANGE));
+        request.set(Some(LISTEN));
+        assert_eq!(request.get(LISTEN_TIMEOUT + 1), Some(LISTEN));
         assert_eq!(request.get(1), None);
         assert_eq!(request.get(1), None);
     }

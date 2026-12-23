@@ -13,7 +13,7 @@ use std::{
 
 use egui::{
     Align2, Color32, ComboBox, CursorIcon, Event, FontId, Id, MouseWheelUnit, Popup, Rect,
-    Response, Sense, Shape, Stroke, TextEdit, Ui,
+    Response, Sense, Stroke, TextEdit, Ui, Vec2,
     epaint::PathShape,
     text::{CCursor, CCursorRange},
     text_edit::TextEditState,
@@ -21,12 +21,11 @@ use egui::{
 };
 use nice_plug::params::{BoolParam, EnumParam, FloatParam, Param, enums::Enum};
 
-use super::{edit::Setter, keyboard::ctrl_held, theme};
+use super::{edit::Setter, keyboard::alt_held, theme};
 
-const KNOB_SIZE: f32 = 44.0;
 /// How far to drag for the full range, in points.
 const DRAG_DISTANCE: f32 = 220.0;
-/// Holding Ctrl moves controls this much slower.
+/// Holding Alt moves controls this much slower.
 const FINE: f32 = 0.1;
 /// Turns of the wheel closer together than this count as one movement.
 const WHEEL_PAUSE: Duration = Duration::from_millis(500);
@@ -62,7 +61,7 @@ impl Quantity {
 
 /// How fast to move now.
 pub fn speed(ui: &Ui) -> f32 {
-    if ctrl_held(ui) { FINE } else { 1.0 }
+    if alt_held(ui) { FINE } else { 1.0 }
 }
 
 /// One movement of a knob, with the mouse or the wheel.
@@ -106,25 +105,6 @@ pub fn toggle(ui: &mut Ui, set: &mut Setter, params: &[&BoolParam], name: &str) 
             set.set(*param, !on);
         }
     }
-    response
-}
-
-/// A small button with a triangle that points left or right.
-pub fn arrow(ui: &mut Ui, to_the_right: bool, hint: &str) -> Response {
-    let (area, response) = ui.allocate_exact_size(vec2(18.0, 20.0), Sense::click());
-    let response = response.on_hover_text(hint);
-    let widgets = &ui.visuals().widgets;
-    let (fill, color) = match (ui.is_enabled(), response.hovered()) {
-        (false, _) => (Color32::TRANSPARENT, theme::GRID_CENTER),
-        (true, false) => (widgets.inactive.weak_bg_fill, theme::TEXT),
-        (true, true) => (widgets.hovered.weak_bg_fill, theme::TEXT),
-    };
-    ui.painter().rect_filled(area, 4.0, fill);
-    let side = if to_the_right { 1.0 } else { -1.0 };
-    let corners = [vec2(-3.0, -4.5), vec2(4.0, 0.0), vec2(-3.0, 4.5)];
-    let corners = corners.map(|corner| area.center() + vec2(corner.x * side, corner.y));
-    ui.painter()
-        .add(Shape::convex_polygon(corners.to_vec(), color, Stroke::NONE));
     response
 }
 
@@ -172,10 +152,11 @@ fn is_same<T: Enum + PartialEq + 'static>(params: &[&EnumParam<T>]) -> bool {
         .all(|param| param.value() == params[0].value())
 }
 
-/// A round knob with its name above and its value below.
+/// A round knob with its value above and its name below.
 ///
 /// Drag up or down or use the mouse wheel to turn it, double-click it to reset
-/// it, and click the value to type a new one.
+/// it, and click the value to type a new one. `size` is the width of the whole
+/// control and of the knob itself.
 pub fn knob(
     ui: &mut Ui,
     set: &mut Setter,
@@ -183,30 +164,23 @@ pub fn knob(
     quantity: Quantity,
     name: &str,
     color: Color32,
+    size: Vec2,
 ) {
+    const VALUE_HEIGHT: f32 = 18.0;
+    const NAME_HEIGHT: f32 = 22.0;
+
     let param = params[0];
-    let (area, _) = ui.allocate_exact_size(vec2(84.0, 92.0), Sense::hover());
-    let color = if ui.is_enabled() {
-        color
+    let height = VALUE_HEIGHT + size.y + NAME_HEIGHT;
+    let (area, _) = ui.allocate_exact_size(vec2(size.x, height), Sense::hover());
+    let (color, text_color) = if ui.is_enabled() {
+        (color, theme::DIM)
     } else {
-        theme::GRID_CENTER
+        (theme::GRID_CENTER, theme::GRID_CENTER)
     };
-    let text_color = if ui.is_enabled() {
-        theme::DIM
-    } else {
-        theme::GRID_CENTER
-    };
-    ui.painter().text(
-        area.center_top() + vec2(0.0, 2.0),
-        Align2::CENTER_TOP,
-        name,
-        FontId::proportional(11.0),
-        text_color,
-    );
 
     let circle = Rect::from_center_size(
-        area.center_top() + vec2(0.0, 18.0 + KNOB_SIZE / 2.0),
-        vec2(KNOB_SIZE, KNOB_SIZE),
+        area.center_top() + vec2(0.0, VALUE_HEIGHT + size.y / 2.0),
+        vec2(size.y, size.y),
     );
     let response = ui.interact(
         circle,
@@ -215,10 +189,19 @@ pub fn knob(
     );
     drag(ui, set, params, quantity, &response);
     draw_knob(ui, circle, param, color);
+    ui.painter().text(
+        circle.center_bottom() - vec2(0.0, 1.0),
+        Align2::CENTER_TOP,
+        name,
+        FontId::proportional(11.0),
+        text_color,
+    );
 
-    let value = Rect::from_center_size(area.center_bottom() - vec2(0.0, 13.0), vec2(80.0, 18.0));
+    let value = Rect::from_min_size(area.min, vec2(area.width(), VALUE_HEIGHT));
     typed_value(ui, set, params, quantity, value);
-    if ui.is_enabled() && ui.rect_contains_pointer(area) {
+    // The user may be dragging a band behind the knob.
+    let is_dragging = ui.ctx().dragged_id().is_some();
+    if ui.is_enabled() && ui.rect_contains_pointer(area) && !is_dragging {
         wheel(ui, set, params, quantity);
     }
 }
@@ -270,7 +253,7 @@ fn drag(
     }
 }
 
-/// How far the mouse wheel turned since the last frame. Holding Ctrl makes this
+/// How far the mouse wheel turned since the last frame. Holding Alt makes this
 /// smaller. An open menu gets the wheel for itself.
 pub fn wheel_clicks(ui: &Ui) -> f32 {
     if Popup::is_any_open(ui.ctx()) {

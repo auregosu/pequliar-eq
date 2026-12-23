@@ -62,6 +62,23 @@ impl Coefficients {
         };
         (blend(self.b0, self.b1, self.b2) / blend(1.0, self.a1, self.a2)).max(0.0)
     }
+
+    /// How far an all-pass turns the phase at `frequency`, in radians. Only for
+    /// all-passes.
+    ///
+    /// An angle usually starts again after a full turn. This one doesn't, but
+    /// goes down smoothly from 0.
+    pub(crate) fn all_pass_phase_at(&self, sample_rate: f64, frequency: f64) -> f64 {
+        let angle = TAU * frequency / sample_rate;
+        let order = if self.b2 == 0.0 { 1.0 } else { 2.0 };
+        // The input terms are the feedback terms in reverse order. So they turn
+        // the phase just as far as the feedback does, on top of their delay.
+        let real = 1.0 + self.a1 * angle.cos() + self.a2 * (2.0 * angle).cos();
+        let imaginary = -self.a1 * angle.sin() - self.a2 * (2.0 * angle).sin();
+        // For a stable filter, `real` is above zero wherever `imaginary` is
+        // zero, so `atan2` never jumps.
+        -order * angle - 2.0 * imaginary.atan2(real)
+    }
 }
 
 /// Anything quieter than this, about -600 dB, counts as silence.

@@ -12,11 +12,13 @@ A parametric equalizer plugin in the CLAP format, written in Rust.
 
 To add a band, double-click the graph. Drag a band to move it, scroll over it to
 change its Q, double-click it to turn it off, and right-click it for more. Drag
-over an empty space to select several bands and change them together. The knobs
+over an empty space to select several bands and change them together. The
+settings of the selected bands appear in a panel below the diagram. Its knobs
 turn with the mouse or its wheel, and a click on a number lets you type a new one.
 
-- Hold Ctrl for finer steps.
-- Hold Shift to hear only the frequencies in a range. Near a band, that is the range that the band changes. Elsewhere, the mouse wheel makes the range wider or narrower.
+- Hold Alt for finer steps.
+- Hold Ctrl before you drag a band to change only its frequency or only its gain, depending on the direction.
+- Hold Shift to hear only the frequencies in a range. Near a band, that is the range that the band changes, with only that band applied. Elsewhere, the mouse wheel makes the range wider or narrower.
 - Ctrl+C and Ctrl+V copy the selected bands (works between different instances of the plugin).
 
 # Installing

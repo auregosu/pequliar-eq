@@ -24,6 +24,7 @@ mod edit;
 mod footer;
 mod graph;
 mod header;
+mod icons;
 mod keyboard;
 mod meter;
 mod scale;
@@ -49,7 +50,6 @@ const MIN_SIZE: [f32; 2] = [760.0, 440.0];
 const SAMPLE_RATES: [f32; 4] = [44_100.0, 48_000.0, 96_000.0, 192_000.0];
 
 const HEADER_HEIGHT: f32 = 40.0;
-const BAND_PANEL_HEIGHT: f32 = 104.0;
 const FOOTER_HEIGHT: f32 = 38.0;
 
 pub type EqEditor = EguiEditor<App>;
@@ -81,6 +81,7 @@ pub struct App {
     restore_size: bool,
 
     graph: Graph,
+    band_panel_is_open: bool,
     spectra: [Spectrum; 2],
     freeze: bool,
     meter: Meter,
@@ -96,6 +97,7 @@ impl App {
             keyboard: Keyboard::default(),
             restore_size: false,
             graph: Graph::default(),
+            band_panel_is_open: false,
             spectra: Default::default(),
             freeze: false,
             meter: Meter::new(meter::Mode::Peak),
@@ -141,10 +143,9 @@ impl App {
             Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), height))
         };
         let footer_top = full.bottom() - FOOTER_HEIGHT;
-        let panel_top = footer_top - BAND_PANEL_HEIGHT;
         let graph_top = full.top() + HEADER_HEIGHT;
 
-        let middle = strip(graph_top, panel_top - graph_top - 6.0);
+        let middle = strip(graph_top, footer_top - graph_top);
         let (graph_area, meter_area) = middle.split_left_right_at_x(middle.right() - meter::WIDTH);
 
         inside(ui, strip(full.top(), HEADER_HEIGHT), |ui| {
@@ -174,11 +175,8 @@ impl App {
         self.meter
             .show(ui, meter_area, &mut state.meter, &self.shared);
 
-        let panel = strip(panel_top, BAND_PANEL_HEIGHT);
-        ui.painter().rect_filled(panel, 6.0, theme::PANEL);
-        inside(ui, panel.shrink2(vec2(14.0, 0.0)), |ui| {
-            self.band_panel(ui, host)
-        });
+        self.band_panel(ui, graph_area, host);
+
         inside(ui, strip(footer_top, FOOTER_HEIGHT), |ui| {
             self.footer(ui, state, host)
         });

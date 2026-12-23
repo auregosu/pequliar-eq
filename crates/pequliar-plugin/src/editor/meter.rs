@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use egui::{
-    Align2, Button, FontId, Rect, Sense, Shape, Stroke, Ui, UiBuilder,
+    Align2, Button, FontId, Rect, RichText, Sense, Shape, Stroke, Ui, UiBuilder,
     containers::menu::MenuButton, pos2, vec2,
 };
 use pequliar_dsp::Readings;
@@ -15,9 +15,9 @@ use serde::{Deserialize, Serialize};
 use super::theme;
 use crate::shared::Shared;
 
-pub const WIDTH: f32 = 84.0;
-const GAP: f32 = 8.0;
-const BAR_WIDTH: f32 = 15.0;
+pub const WIDTH: f32 = 70.0;
+const GAP: f32 = 6.0;
+const BAR_WIDTH: f32 = 11.0;
 /// The distance between two lines of the scale, in dB.
 const SCALE_STEP: i32 = 6;
 /// How fast the peak bars fall, in dB per second.
@@ -208,7 +208,10 @@ fn number(level: f32) -> String {
 fn mode_button(ui: &mut Ui, area: Rect, mode: &mut Mode) {
     let place = Rect::from_min_size(area.min, vec2(area.width(), 20.0));
     ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
-        let button = Button::new(mode.name()).min_size(place.size());
+        // Leaves enough space for the longest name beside the arrow.
+        ui.spacing_mut().button_padding.x = 5.0;
+        let name = RichText::new(mode.name()).size(12.0);
+        let button = Button::new(name).min_size(place.size());
         let (response, _) = MenuButton::from_button(button).ui(ui, |ui| {
             for choice in Mode::ALL {
                 if ui
@@ -221,7 +224,7 @@ fn mode_button(ui: &mut Ui, area: Rect, mode: &mut Mode) {
             }
         });
         // The same arrow as on the other menus that show a choice.
-        let arrow = response.rect.right_center() - vec2(12.0, 0.0);
+        let arrow = response.rect.right_center() - vec2(8.0, 0.0);
         let corners = [vec2(-4.5, -3.0), vec2(4.5, -3.0), vec2(0.0, 4.0)];
         let corners = corners.map(|corner| arrow + corner).to_vec();
         let shape = Shape::convex_polygon(corners, theme::TEXT, Stroke::NONE);
@@ -244,9 +247,9 @@ fn draw_scale(ui: &Ui, area: Rect, mode: Mode) {
     for level in (bottom..=top).step_by(SCALE_STEP as usize) {
         let y = height(area, mode, level as f32);
         ui.painter()
-            .hline(bars_end..=bars_end + 5.0, y, Stroke::new(1.0, theme::DIM));
+            .hline(bars_end..=bars_end + 3.0, y, Stroke::new(1.0, theme::DIM));
         ui.painter().text(
-            pos2(bars_end + 7.0, y),
+            pos2(bars_end + 6.0, y),
             Align2::LEFT_CENTER,
             format!("{level}{}", mode.unit()),
             FontId::proportional(10.0),

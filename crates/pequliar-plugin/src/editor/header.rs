@@ -3,7 +3,7 @@
 
 //! The top of the window: undo, versions and the range of the graph.
 
-use egui::{Align, Button, Layout, RichText, Ui};
+use egui::{Align, Button, ComboBox, Layout, RichText, Ui};
 use nice_plug::context::gui::GuiContext;
 
 use super::{App, state::UiState, theme};
@@ -54,10 +54,16 @@ impl App {
         }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            for range in [30.0, 12.0, 6.0, 3.0] {
-                ui.selectable_value(&mut state.gain_range, range, format!("{range}"));
-            }
-            ui.label(RichText::new("Range ± dB").color(theme::DIM));
+            let name = |range| format!("±{range} dB");
+            ComboBox::from_id_salt("gain range")
+                .selected_text(name(state.gain_range))
+                .width(76.0)
+                .show_ui(ui, |ui| {
+                    for range in [3.0, 6.0, 12.0, 30.0] {
+                        ui.selectable_value(&mut state.gain_range, range, name(range));
+                    }
+                });
+            ui.label(RichText::new("Range").color(theme::DIM));
         });
     }
 }

@@ -88,7 +88,7 @@ impl Selection {
     }
 
     /// The same as copying and pasting, but it leaves the copied bands alone.
-    fn duplicate(&mut self, params: &EqParams, set: &mut Setter) {
+    pub fn duplicate(&mut self, params: &EqParams, set: &mut Setter) {
         self.add(&self.copies(params), params, set);
     }
 
@@ -98,7 +98,7 @@ impl Selection {
             .collect()
     }
 
-    fn has_space(&self, params: &EqParams) -> bool {
+    pub fn has_space(&self, params: &EqParams) -> bool {
         (0..BAND_COUNT).any(|index| self.existing(index, params).is_none())
     }
 
@@ -115,6 +115,15 @@ impl Selection {
         if ui.add_enabled(!bands.is_empty(), button).clicked() {
             for band in bands {
                 set.set(&band.gain, -band.gain.value());
+            }
+        }
+    }
+    pub fn zero_gain_button(&self, ui: &mut Ui, params: &EqParams, set: &mut Setter) {
+        let bands = self.with_gain(params);
+        let button = Button::new("Zero gain");
+        if ui.add_enabled(!bands.is_empty(), button).clicked() {
+            for band in bands {
+                set.set(&band.gain, 0.0);
             }
         }
     }
@@ -193,13 +202,7 @@ impl Selection {
         });
         ui.separator();
         self.invert_gain_button(ui, params, set);
-        let with_gain = self.with_gain(params);
-        let zero = Button::new("Zero gain");
-        if ui.add_enabled(!with_gain.is_empty(), zero).clicked() {
-            for band in with_gain {
-                set.set(&band.gain, 0.0);
-            }
-        }
+        self.zero_gain_button(ui, params, set);
         ui.separator();
         let duplicate = Button::new("Duplicate");
         if ui.add_enabled(self.has_space(params), duplicate).clicked() {

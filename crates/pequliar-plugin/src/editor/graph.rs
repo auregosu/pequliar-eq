@@ -5,20 +5,23 @@
 
 use egui::{CursorIcon, Id, PointerButton, Popup, Pos2, Rect, Response, Sense, Ui, Vec2, vec2};
 use nice_plug::params::FloatParam;
-use pequliar_dsp::FrequencyRange;
+use pequliar_dsp::{FrequencyRange, Shape};
 
 use super::{
     controls::{Quantity, speed, wheel, wheel_clicks},
     copies::BandCopy,
     draw::{self, DrawnBand},
     edit::Setter,
-    keyboard::shift_held,
+    keyboard::{ctrl_held, shift_held},
     scale::{HANDLE_RADIUS, Scale},
     selection::{Selection, each},
     spectrum::Spectrum,
     state::AnalyzerSettings,
 };
-use crate::params::{BandParams, EqParams, MAX_FREQUENCY, MAX_GAIN, MIN_FREQUENCY, ShapeChoice};
+use crate::{
+    params::{BandParams, EqParams, MAX_FREQUENCY, MAX_GAIN, MIN_FREQUENCY, ShapeChoice},
+    shared::Listen,
+};
 
 /// How close to a handle the mouse must be to listen to that band's range.
 const LISTEN_DISTANCE: f32 = 26.0;
@@ -29,6 +32,8 @@ const LISTEN_LIMITS: (f64, f64) = (0.25, 10.0);
 /// How much wider than a band's own range to listen, so that its surroundings
 /// can be heard too.
 const LISTEN_STRETCH: f64 = 2.0;
+/// How far the mouse must move before it is clear in which direction.
+const AXIS_DISTANCE: f32 = 4.0;
 
 /// The two spectra behind the curve.
 pub struct Spectra<'a> {
@@ -63,9 +68,10 @@ impl Default for Graph {
 }
 
 /// What the user listens to while holding Shift.
-enum Listening<'a> {
-    /// The range of a band.
-    Band(&'a BandParams),
+#[derive(Clone, Copy)]
+enum Listening {
+    /// What a band does, by its index.
+    Band(usize),
     /// The surroundings of a frequency.
     Around(f64),
 }
@@ -76,17 +82,28 @@ struct Drag {
     bands: Vec<Dragged>,
     /// How far the mouse has moved them.
     distance: Vec2,
+    axis: Axis,
+}
+
+/// Where a drag can move bands to.
+#[derive(Clone, Copy, PartialEq)]
+enum Axis {
+    Both,
+    /// Only along the first direction that the mouse takes, once that is clear.
+    First,
+    Horizontal,
+    Vertical,
 }
 
 struct Dragged {
     index: usize,
     /// Where the band was, even if that is outside the graph.
     start: Pos2,
-    moves_gain: bool,
+    has_gain: bool,
 }
 
 impl Graph {
-    /// Returns the range that the user wants to hear on its own.
+    /// Returns what the user wants to hear on its own.
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -94,7 +111,7 @@ impl Graph {
         set: &mut Setter,
         scale: Scale,
         spectra: &Spectra,
-    ) -> Option<FrequencyRange> {
+    ) -> Option<Listen> {
         self.selected.refresh(params);
 
         // The background comes first, so that the handles lie on top of it.
@@ -146,15 +163,21 @@ impl Graph {
             }
             self.handle_input(ui, index, params, set, &scale, &response);
         }
-        let listening = self.listening(ui, params, &scale, hovered);
         let is_over_background = background.hovered();
-        self.scroll(ui, params, set, hovered, is_over_background, &listening);
-        let range = listening.as_ref().map(|listening| match listening {
-            Listening::Band(band) => {
-                let filter = band.target();
-                filter.range().stretched(filter.frequency, LISTEN_STRETCH)
+        let listening = self.listening(ui, params, &scale, hovered, is_over_background);
+        self.scroll(ui, params, set, hovered, is_over_background, listening);
+        let listen = listening.map(|listening| match listening {
+            Listening::Band(index) => {
+                let filter = params.bands[index].target();
+                Listen {
+                    range: filter.range().stretched(filter.frequency, LISTEN_STRETCH),
+                    band: Some(index),
+                }
             }
-            Listening::Around(center) => FrequencyRange::around(*center, self.listen_octaves),
+            Listening::Around(center) => Listen {
+                range: FrequencyRange::around(center, self.listen_octaves),
+                band: None,
+            },
         });
 
         let bands: Vec<DrawnBand> = order
@@ -177,10 +200,15 @@ impl Graph {
         if let Some(Listening::Around(center)) = listening {
             draw::octaves(painter, &scale, center, self.listen_octaves);
         }
-        if let Some(range) = range {
-            draw::range(painter, &scale, range);
+        if let Some(listen) = listen {
+            draw::range(painter, &scale, listen.range);
         }
-        range
+        listen
+    }
+
+    /// Whether the user is moving bands or drawing a box around them.
+    pub fn is_dragging(&self) -> bool {
+        self.drag.is_some() || self.box_start.is_some()
     }
 
     /// The band that the user is dragging.
@@ -198,7 +226,7 @@ impl Graph {
         set: &mut Setter,
         hovered: Option<usize>,
         is_over_background: bool,
-        listening: &Option<Listening>,
+        listening: Option<Listening>,
     ) {
         if is_over_background && matches!(listening, Some(Listening::Around(_))) {
             let times = f64::from(wheel_clicks(ui) / 4.0).exp2();
@@ -215,33 +243,32 @@ impl Graph {
     }
 
     /// What is under the mouse while Shift is held.
-    fn listening<'a>(
+    fn listening(
         &self,
         ui: &Ui,
-        params: &'a EqParams,
+        params: &EqParams,
         scale: &Scale,
         hovered: Option<usize>,
-    ) -> Option<Listening<'a>> {
+        is_over_background: bool,
+    ) -> Option<Listening> {
         if !shift_held(ui) || Popup::is_any_open(ui.ctx()) {
             return None;
         }
         // A handle that moves in fine steps lags behind the mouse.
         if let Some(index) = self.dragged().or(hovered) {
-            return Some(Listening::Band(&params.bands[index]));
+            return Some(Listening::Band(index));
         }
         let mouse = ui.input(|input| input.pointer.hover_pos())?;
-        if !scale.area.contains(mouse) {
+        if !is_over_background {
             return None;
         }
-        let distance = |band: &BandParams| scale.handle(band).distance(mouse);
-        let nearest = params
-            .bands
-            .iter()
-            .filter(|band| band.used.value())
+        let distance = |index: &usize| scale.handle(&params.bands[*index]).distance(mouse);
+        let nearest = (0..params.bands.len())
+            .filter(|index| params.bands[*index].used.value())
             .min_by(|a, b| distance(a).total_cmp(&distance(b)))
-            .filter(|band| distance(band) < LISTEN_DISTANCE);
+            .filter(|index| distance(index) < LISTEN_DISTANCE);
         Some(match nearest {
-            Some(band) => Listening::Band(band),
+            Some(index) => Listening::Band(index),
             None => Listening::Around(f64::from(scale.frequency(mouse.x))),
         })
     }
@@ -300,18 +327,34 @@ impl Graph {
                 Dragged {
                     index,
                     start: scale.position(band),
-                    moves_gain: band.filter_shape().uses_gain(),
+                    has_gain: band.filter_shape().uses_gain(),
                 }
             });
             let drag = Drag {
                 main: index,
                 bands: bands.collect(),
                 distance: Vec2::ZERO,
+                axis: if ctrl_held(ui) {
+                    Axis::First
+                } else {
+                    Axis::Both
+                },
             };
             drag.for_each_param(params, |param| set.begin(param));
             self.drag = Some(drag);
         }
         if let Some(drag) = self.drag.as_mut().filter(|drag| drag.main == index) {
+            if drag.axis == Axis::First
+                && let Some(moved) = response.total_drag_delta()
+                && moved.length() >= AXIS_DISTANCE
+            {
+                drag.axis = if moved.x.abs() > moved.y.abs() {
+                    Axis::Horizontal
+                } else {
+                    Axis::Vertical
+                };
+                drag.for_each_param(params, |param| set.begin(param));
+            }
             if response.drag_delta() != Vec2::ZERO {
                 drag.distance += response.drag_delta() * speed(ui);
                 drag.apply(params, set, scale);
@@ -334,28 +377,39 @@ impl Drag {
         for dragged in &self.bands {
             let band = &params.bands[dragged.index];
             let position = dragged.start + self.distance;
-            let frequency = scale.frequency(position.x);
-            set.change(
-                &band.frequency,
-                frequency.clamp(MIN_FREQUENCY, MAX_FREQUENCY),
-            );
-            if dragged.moves_gain {
+            if self.moves_frequency() {
+                let frequency = scale.frequency(position.x);
                 set.change(
-                    &band.gain,
-                    scale.gain_db(position.y).clamp(-MAX_GAIN, MAX_GAIN),
+                    &band.frequency,
+                    frequency.clamp(MIN_FREQUENCY, MAX_FREQUENCY),
                 );
+            }
+            if self.moves_gain(dragged) {
+                let gain = scale.gain_db(position.y);
+                set.change(&band.gain, gain.clamp(-MAX_GAIN, MAX_GAIN));
             }
         }
     }
 
+    /// Visits everything that this drag changes.
     fn for_each_param(&self, params: &EqParams, mut action: impl FnMut(&FloatParam)) {
         for dragged in &self.bands {
             let band = &params.bands[dragged.index];
-            action(&band.frequency);
-            if dragged.moves_gain {
+            if self.moves_frequency() {
+                action(&band.frequency);
+            }
+            if self.moves_gain(dragged) {
                 action(&band.gain);
             }
         }
+    }
+
+    fn moves_frequency(&self) -> bool {
+        matches!(self.axis, Axis::Both | Axis::Horizontal)
+    }
+
+    fn moves_gain(&self, dragged: &Dragged) -> bool {
+        dragged.has_gain && matches!(self.axis, Axis::Both | Axis::Vertical)
     }
 }
 
@@ -364,14 +418,17 @@ fn new_band(defaults: &BandParams, scale: &Scale, position: Pos2) -> BandCopy {
     let frequency = scale
         .frequency(position.x)
         .clamp(MIN_FREQUENCY, MAX_FREQUENCY);
-    // Near the ends, a cut is usually what people want.
-    let shape = match frequency {
-        ..=30.0 => ShapeChoice::LowCut,
-        12_000.0.. => ShapeChoice::HighCut,
+    let gain = scale.gain_db(position.y).clamp(-MAX_GAIN, MAX_GAIN);
+    // Near the ends, people usually want to change everything beyond.
+    let shape = match (frequency, gain < 0.0) {
+        (..=30.0, true) => ShapeChoice::LowCut,
+        (..=30.0, false) => ShapeChoice::LowShelf,
+        (12_000.0.., true) => ShapeChoice::HighCut,
+        (12_000.0.., false) => ShapeChoice::HighShelf,
         _ => ShapeChoice::Bell,
     };
-    let gain = if shape == ShapeChoice::Bell {
-        scale.gain_db(position.y).clamp(-MAX_GAIN, MAX_GAIN)
+    let gain = if Shape::from(shape).uses_gain() {
+        gain
     } else {
         0.0
     };
