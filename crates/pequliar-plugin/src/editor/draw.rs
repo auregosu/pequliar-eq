@@ -6,7 +6,8 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use egui::{
-    Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
+    Align, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2,
+    pos2, text::LayoutJob, vec2,
 };
 use pequliar_dsp::{Cascade, FrequencyRange, Placement, Shape as FilterShape};
 
@@ -200,7 +201,7 @@ pub fn bands(
     for band in others {
         let color = theme::band_color(band.index);
         let points = curve(&[band]);
-        fill_to(painter, &points, scale.y(0.0), color.gamma_multiply(0.18));
+        fade_to(painter, &points, scale.y(0.0), color);
         painter.add(Shape::line(
             points,
             Stroke::new(1.0, color.gamma_multiply(0.7)),
@@ -238,49 +239,80 @@ pub fn bands(
     }
 }
 
-/// Shows how far each frequency is turned by all-pass bands, with a scale in
-/// degrees on the left.
+/// Shows how far all-pass bands turn each frequency, with a scale in degrees on
+/// the left. The middle stands for no change.
 fn phases(painter: &Painter, scale: &Scale, bands: &[&DrawnBand]) {
-    let phase = |band: &DrawnBand, frequency: f32| {
-        let phase = band
-            .cascade
-            .all_pass_phase_at(scale.sample_rate, frequency.into());
-        phase as f32
-    };
-    // The whole turn, which is complete at the highest frequency.
-    let whole = |band: &DrawnBand| phase(band, scale.highest_audible());
-    let Some(most) = bands.iter().map(|band| whole(band)).reduce(f32::min) else {
-        return;
-    };
-
-    // The scale uses the grid lines around 0 dB. A band has done half of its turn
-    // at its own frequency, so the curve with the largest turn goes through its
-    // handle.
-    let line = scale.gain_range / 3.0;
-    let y = |phase: f32| scale.y(line - 2.0 * line * phase / most);
     let scale_color = match bands {
+        [] => return,
         [band] => theme::band_color(band.index),
         _ => theme::TEXT,
     };
-    for (name, share) in [("Phase ", 0.0), ("", 0.5), ("", 1.0)] {
-        let phase = most * share;
+    // Half a turn reaches the second grid line.
+    let y = |phase: f32| scale.y(phase / 180.0 * scale.gain_range * 2.0 / 3.0);
+    for (phase, name) in [(180.0, "Phase 180°"), (0.0, "0°"), (-180.0, "-180°")] {
         painter.text(
             pos2(scale.area.left() + 4.0, y(phase) - 1.0),
             Align2::LEFT_BOTTOM,
-            format!("{name}{:.0}°", phase + 0.0),
+            name,
             FontId::proportional(10.0),
             scale_color,
         );
     }
 
     for band in bands {
-        let points: Vec<Pos2> = scale
-            .columns()
-            .map(|x| pos2(x, y(phase(band, scale.frequency(x)))))
+        let color = theme::band_color(band.index);
+        let points: Vec<Pos2> = phase_curve(scale, &band.cascade)
+            .into_iter()
+            .map(|(x, phase)| pos2(x, y(phase)))
             .collect();
-        let stroke = Stroke::new(1.5, theme::band_color(band.index));
-        painter.extend(Shape::dashed_line(&points, stroke, 5.0, 3.0));
+        fade_to(painter, &points, y(0.0), color);
+        // The dashes of a yellow line stand for a placement, so this has dots.
+        painter.extend(Shape::dotted_line(&points, color, 4.5, 1.1));
     }
+}
+
+/// The points of an all-pass's phase curve, in degrees between -180 and 180.
+///
+/// A wave that is turned by -190 degrees looks the same as one that is turned by
+/// 170. So where the phase passes -180, the curve goes straight up and continues
+/// from 180.
+fn phase_curve(scale: &Scale, all_pass: &Cascade) -> Vec<(f32, f32)> {
+    let phase_at = |x: f32| {
+        let frequency = scale.frequency(x).into();
+        all_pass.all_pass_phase_at(scale.sample_rate, frequency) as f32
+    };
+
+    let mut points = Vec::new();
+    let mut last_x = scale.area.left();
+    let mut turns = 0.0;
+    for x in scale.columns() {
+        let phase = phase_at(x);
+        // A narrow band can pass -180 several times between two columns. A curve
+        // that ends exactly there shouldn't jump because of rounding.
+        while phase + 360.0 * turns < -180.001 {
+            let jump = -180.0 - 360.0 * turns;
+            let x = falls_below(phase_at, jump, last_x, x);
+            points.extend([(x, -180.0), (x, 180.0)]);
+            turns += 1.0;
+        }
+        points.push((x, phase + 360.0 * turns));
+        last_x = x;
+    }
+    points
+}
+
+/// Where a falling curve reaches `level`, between `left` and `right`.
+fn falls_below(curve: impl Fn(f32) -> f32, level: f32, mut left: f32, mut right: f32) -> f32 {
+    // Each step halves the distance, so this is far more exact than a pixel.
+    for _ in 0..12 {
+        let middle = (left + right) / 2.0;
+        if curve(middle) < level {
+            right = middle;
+        } else {
+            left = middle;
+        }
+    }
+    right
 }
 
 fn handle(painter: &Painter, band: &DrawnBand, is_selected: bool, is_hovered: bool) {
@@ -345,14 +377,17 @@ fn placement_arcs(painter: &Painter, handle: Pos2, placement: Placement, stroke:
 /// Shows what the handle under the mouse is set to.
 pub fn values(painter: &Painter, scale: &Scale, band: &BandParams) {
     let shape = band.filter_shape();
-    let mut text = format!("{}   {}", band.shape, band.frequency);
+    let mut text = format!("{}\n{}", band.shape, band.frequency);
     if shape.uses_gain() {
-        text += &format!("   {}", band.gain);
+        text += &format!("\n{}", band.gain);
     }
     if shape.uses_q() {
-        text += &format!("   Q {}", band.q);
+        text += &format!("\nQ {}", band.q);
     }
-    let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), theme::TEXT);
+    let font = FontId::proportional(12.0);
+    let mut text = LayoutJob::simple(text, font, theme::TEXT, f32::INFINITY);
+    text.halign = Align::Center;
+    let galley = painter.layout_job(text);
 
     let handle = scale.handle(band);
     let size = galley.size() + vec2(16.0, 10.0);
@@ -366,7 +401,7 @@ pub fn values(painter: &Painter, scale: &Scale, band: &BandParams) {
         (handle.x - size.x / 2.0).clamp(scale.area.left() + 4.0, scale.area.right() - size.x - 4.0);
     let area = Rect::from_min_size(pos2(x, y), size);
     painter.rect_filled(area, 4.0, theme::PANEL);
-    painter.galley(area.min + vec2(8.0, 5.0), galley, theme::TEXT);
+    painter.galley(area.center_top() + vec2(0.0, 5.0), galley, theme::TEXT);
 }
 
 /// Shows how wide the range is that the user listens to, at the top.
@@ -452,10 +487,34 @@ pub fn panel(painter: &Painter, area: Rect, bump: f32) {
 
 /// Fills the space between a curve and a horizontal line.
 fn fill_to(painter: &Painter, points: &[Pos2], y: f32, color: Color32) {
+    fill(painter, points, y, |_| color);
+}
+
+/// Fills the space between a curve and a horizontal line with a color that fades
+/// away towards the line.
+fn fade_to(painter: &Painter, points: &[Pos2], y: f32, color: Color32) {
+    /// How strong the color is where the curve is farthest from the line.
+    const STRONGEST: f32 = 0.4;
+
+    let visible = painter.clip_rect().y_range();
+    let distances = points
+        .iter()
+        .map(|point| (visible.clamp(point.y) - y).abs());
+    // Small changes should be visible too, so each curve gets the full contrast.
+    let farthest = distances.fold(1.0, f32::max);
+    fill(painter, points, y, |at| {
+        let share = STRONGEST * (at - y).abs() / farthest;
+        color.gamma_multiply(share.min(1.0))
+    });
+}
+
+/// Fills the space between a curve and a horizontal line. The color depends on
+/// the height.
+fn fill(painter: &Painter, points: &[Pos2], y: f32, color: impl Fn(f32) -> Color32) {
     let mut mesh = Mesh::default();
     for point in points {
-        mesh.colored_vertex(*point, color);
-        mesh.colored_vertex(pos2(point.x, y), color);
+        mesh.colored_vertex(*point, color(point.y));
+        mesh.colored_vertex(pos2(point.x, y), color(y));
     }
     for column in 1..points.len() as u32 {
         let right = column * 2;

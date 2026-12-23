@@ -81,7 +81,6 @@ pub struct App {
     restore_size: bool,
 
     graph: Graph,
-    band_panel_is_open: bool,
     spectra: [Spectrum; 2],
     freeze: bool,
     meter: Meter,
@@ -97,7 +96,6 @@ impl App {
             keyboard: Keyboard::default(),
             restore_size: false,
             graph: Graph::default(),
-            band_panel_is_open: false,
             spectra: Default::default(),
             freeze: false,
             meter: Meter::new(meter::Mode::Peak),
@@ -170,7 +168,10 @@ impl App {
             shown,
         };
         let set = &mut self.editing.setter(host);
-        let listen = self.graph.show(ui, &self.params, set, scale, &spectra);
+        let panel_area = band_panel::area(graph_area);
+        let listen = self
+            .graph
+            .show(ui, &self.params, set, scale, panel_area, &spectra);
         self.shared.listen.set(listen);
         self.meter
             .show(ui, meter_area, &mut state.meter, &self.shared);

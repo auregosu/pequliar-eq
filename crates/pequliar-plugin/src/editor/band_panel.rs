@@ -4,7 +4,7 @@
 //! The settings of the selected bands, in a box that floats over the graph.
 
 use egui::{
-    Align, FontId, Layout, Rect, Sense, Ui, UiBuilder, pos2,
+    Align, Area, Color32, FontId, Layout, Rect, Sense, Ui, UiBuilder, pos2,
     text::{LayoutJob, TextFormat},
     vec2,
 };
@@ -30,9 +30,8 @@ const BUMP: f32 = 14.0;
 const DISTANCE_TO_BOTTOM: f32 = 24.0;
 /// The same on both sides, so that the knobs are in the middle.
 const SIDE_WIDTH: f32 = 120.0;
-/// How visible the box is while the user drags something on the graph, which may
-/// be behind it.
-const FADED: f32 = 0.25;
+/// How visible the box is while it lets the user reach the graph behind it.
+const GHOST: f32 = 0.25;
 
 const HINT: &str = "Double-click the graph to add a band. Drag it to move it, scroll over it to \
                     change its Q, and right-click it for more.\n\
@@ -48,36 +47,36 @@ enum Action {
     Delete,
 }
 
+/// Where the box goes on the graph.
+pub fn area(graph: Rect) -> Rect {
+    let size = vec2(WIDTH, HEIGHT + BUMP);
+    let bottom = graph.bottom() - DISTANCE_TO_BOTTOM;
+    Rect::from_min_size(pos2(graph.center().x - size.x / 2.0, bottom - size.y), size)
+}
+
 impl App {
-    /// Shows the box while a band is selected. Call this after the graph, so that
-    /// the box lies on top of it.
+    /// Shows the box while a band is selected.
     pub fn band_panel(&mut self, ui: &mut Ui, graph: Rect, host: &GuiContext) {
-        let size = vec2(WIDTH, HEIGHT + BUMP);
-        let bottom = graph.bottom() - DISTANCE_TO_BOTTOM;
-        let area =
-            Rect::from_min_size(pos2(graph.center().x - size.x / 2.0, bottom - size.y), size);
         let Some(main) = self.graph.selected.main() else {
             if !self.params.bands.iter().any(|band| band.used.value()) {
                 hint(ui, graph);
             }
-            self.band_panel_is_open = false;
             return;
         };
-        if !self.band_panel_is_open && may_click_again(ui, area) {
-            return;
-        }
-        self.band_panel_is_open = true;
-
-        ui.scope(|ui| {
-            if self.graph.is_dragging() {
-                ui.set_opacity(FADED);
+        let area = area(graph);
+        let is_ghost = self.graph.needs_space();
+        // In a layer of its own, the box can let the mouse through to the graph.
+        let layer = Area::new(ui.scope_id().with("band panel"))
+            .fixed_pos(area.min)
+            .constrain(false)
+            .fade_in(false)
+            .interactable(!is_ghost);
+        layer.show(ui.ctx(), |ui| {
+            if is_ghost {
+                ui.set_opacity(GHOST);
             }
             // Keeps the mouse away from the graph behind the box.
-            ui.interact(
-                area,
-                ui.scope_id().with("band panel"),
-                Sense::click_and_drag(),
-            );
+            ui.allocate_rect(area, Sense::click_and_drag());
             draw::panel(ui.painter(), area, BUMP);
 
             let mut base = area.shrink2(vec2(14.0, 0.0));
@@ -111,14 +110,9 @@ impl App {
         let bands = self.graph.selected.bands(&self.params);
         let set = &mut self.editing.setter(host);
 
-        let is_on = bands.iter().all(|band| band.on.value());
-        let color = if is_on {
-            theme::band_color(main)
-        } else {
-            theme::DIM
-        };
+        let is_on = are_on(&bands);
         let hint = if is_on { "Turn off" } else { "Turn on" };
-        if icon_button(ui, Icon::Power(color), hint).clicked() {
+        if icon_button(ui, Icon::Power(color(main, &bands)), hint).clicked() {
             for band in &bands {
                 set.set(&band.on, !is_on);
             }
@@ -135,7 +129,7 @@ impl App {
     fn knobs(&mut self, ui: &mut Ui, main: usize, host: &GuiContext) {
         let bands = self.graph.selected.bands(&self.params);
         let set = &mut self.editing.setter(host);
-        let color = theme::band_color(main);
+        let color = color(main, &bands);
         ui.spacing_mut().item_spacing.x = 0.0;
 
         // Two small knobs beside a large one, with equal space around them.
@@ -208,20 +202,6 @@ impl App {
     }
 }
 
-/// Whether a click in this area may be the first half of a double-click. The box
-/// waits for the other half, which is meant for the graph and not for a button
-/// that just appeared under the mouse.
-fn may_click_again(ui: &Ui, area: Rect) -> bool {
-    let double_click = ui.options(|options| options.input_options.max_double_click_delay);
-    ui.input(|input| {
-        let pointer = &input.pointer;
-        let is_inside = pointer
-            .latest_pos()
-            .is_some_and(|mouse| area.contains(mouse));
-        is_inside && f64::from(pointer.time_since_last_click()) < double_click
-    })
-}
-
 /// Explains the graph while it is empty, where the spectrum rarely reaches.
 fn hint(ui: &Ui, graph: Rect) {
     let mut text = LayoutJob::simple(
@@ -258,6 +238,19 @@ fn column(ui: &mut Ui, area: Rect, contents: impl FnOnce(&mut Ui)) {
         ui.spacing_mut().item_spacing.y = 12.0;
         contents(ui);
     });
+}
+
+fn are_on(bands: &[&BandParams]) -> bool {
+    bands.iter().all(|band| band.on.value())
+}
+
+/// The color for the controls. It is grey while the bands are off.
+fn color(main: usize, bands: &[&BandParams]) -> Color32 {
+    if are_on(bands) {
+        theme::band_color(main)
+    } else {
+        theme::DIM
+    }
 }
 
 /// The bands that a control does something for, and whether there are any. If

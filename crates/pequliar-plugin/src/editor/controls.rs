@@ -199,9 +199,7 @@ pub fn knob(
 
     let value = Rect::from_min_size(area.min, vec2(area.width(), VALUE_HEIGHT));
     typed_value(ui, set, params, quantity, value);
-    // The user may be dragging a band behind the knob.
-    let is_dragging = ui.ctx().dragged_id().is_some();
-    if ui.is_enabled() && ui.rect_contains_pointer(area) && !is_dragging {
+    if ui.is_enabled() && ui.rect_contains_pointer(area) {
         wheel(ui, set, params, quantity);
     }
 }

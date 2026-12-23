@@ -3,7 +3,7 @@
 
 //! The big picture: the EQ curve, its bands and the spectrum.
 
-use egui::{CursorIcon, Id, PointerButton, Popup, Pos2, Rect, Response, Sense, Ui, Vec2, vec2};
+use egui::{CursorIcon, Id, PointerButton, Popup, Pos2, Rect, Response, Sense, Ui, Vec2};
 use nice_plug::params::FloatParam;
 use pequliar_dsp::{FrequencyRange, Shape};
 
@@ -25,6 +25,8 @@ use crate::{
 
 /// How close to a handle the mouse must be to listen to that band's range.
 const LISTEN_DISTANCE: f32 = 26.0;
+/// How close to a handle behind the band panel the mouse must be to reach it.
+const REACH_DISTANCE: f32 = 16.0;
 /// How much of the spectrum to listen to elsewhere, in octaves, until the user
 /// changes it. The graph is logarithmic, so this is equally wide everywhere.
 const LISTEN_OCTAVES: f64 = 2.0;
@@ -45,6 +47,8 @@ pub struct Spectra<'a> {
 pub struct Graph {
     pub selected: Selection,
     drag: Option<Drag>,
+    /// The handle behind the band panel that the mouse is close to.
+    reached: Option<usize>,
     /// Where the user started to draw a box around bands.
     box_start: Option<Pos2>,
     /// Whether the menu of the background is about pasting, and not about the
@@ -60,6 +64,7 @@ impl Default for Graph {
         Self {
             selected: Selection::default(),
             drag: None,
+            reached: None,
             box_start: None,
             menu_pastes: false,
             listen_octaves: LISTEN_OCTAVES,
@@ -103,13 +108,15 @@ struct Dragged {
 }
 
 impl Graph {
-    /// Returns what the user wants to hear on its own.
+    /// The band panel may cover the area `panel`. Returns what the user wants to
+    /// hear on its own.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         params: &EqParams,
         set: &mut Setter,
         scale: Scale,
+        panel: Rect,
         spectra: &Spectra,
     ) -> Option<Listen> {
         self.selected.refresh(params);
@@ -145,12 +152,17 @@ impl Graph {
             });
         }
 
+        self.reached = self.handle_behind(ui, params, &scale, panel);
         let mut hovered = None;
         let mut order = self.selected.drawing_order();
         order.retain(|index| params.bands[*index].used.value());
         for &index in &order {
             let handle = scale.handle(&params.bands[index]);
-            let size = vec2(HANDLE_RADIUS, HANDLE_RADIUS) * 2.6;
+            let size = if self.reached == Some(index) && !self.selected.is_empty() {
+                Vec2::splat(REACH_DISTANCE * 2.0)
+            } else {
+                Vec2::splat(HANDLE_RADIUS * 2.6)
+            };
             let response = ui
                 .interact(
                     Rect::from_center_size(handle, size),
@@ -206,9 +218,61 @@ impl Graph {
         listen
     }
 
-    /// Whether the user is moving bands or drawing a box around them.
-    pub fn is_dragging(&self) -> bool {
-        self.drag.is_some() || self.box_start.is_some()
+    /// Whether the user is busy with something that the band panel may cover.
+    pub fn needs_space(&self) -> bool {
+        self.drag.is_some() || self.box_start.is_some() || self.reached.is_some()
+    }
+
+    /// The handle behind the band panel that the user wants to reach.
+    fn handle_behind(
+        &self,
+        ui: &Ui,
+        params: &EqParams,
+        scale: &Scale,
+        panel: Rect,
+    ) -> Option<usize> {
+        let (mouse, has_moved, is_pressed) = ui.input(|input| {
+            let pointer = &input.pointer;
+            let has_moved = pointer.delta() != Vec2::ZERO;
+            (pointer.hover_pos(), has_moved, pointer.any_down())
+        });
+        // Turning a knob may lead the mouse past a handle.
+        if is_pressed {
+            return self.reached;
+        }
+        if Popup::is_any_open(ui.ctx()) || ui.text_edit_focused() {
+            return None;
+        }
+        // The mouse has to go to the handle. If a handle comes to the mouse, the
+        // user is busy with the panel, for example with the wheel over a knob.
+        if !has_moved && self.reached.is_none() {
+            return None;
+        }
+        self.nearest(params, scale, mouse?, REACH_DISTANCE)
+            .filter(|index| {
+                let handle = scale.handle(&params.bands[*index]);
+                panel.expand(HANDLE_RADIUS).contains(handle)
+            })
+    }
+
+    /// The band with the handle closest to the mouse, but not farther away than
+    /// `distance`.
+    fn nearest(
+        &self,
+        params: &EqParams,
+        scale: &Scale,
+        mouse: Pos2,
+        distance: f32,
+    ) -> Option<usize> {
+        let distance_to = |index: &usize| scale.handle(&params.bands[*index]).distance(mouse);
+        // Of handles in the same place, this finds the one on top.
+        self.selected
+            .drawing_order()
+            .into_iter()
+            .rev()
+            .filter(|index| params.bands[*index].used.value())
+            .min_by(|a, b| distance_to(a).total_cmp(&distance_to(b)))
+            .filter(|index| distance_to(index) < distance)
     }
 
     /// The band that the user is dragging.
@@ -262,12 +326,7 @@ impl Graph {
         if !is_over_background {
             return None;
         }
-        let distance = |index: &usize| scale.handle(&params.bands[*index]).distance(mouse);
-        let nearest = (0..params.bands.len())
-            .filter(|index| params.bands[*index].used.value())
-            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
-            .filter(|index| distance(index) < LISTEN_DISTANCE);
-        Some(match nearest {
+        Some(match self.nearest(params, scale, mouse, LISTEN_DISTANCE) {
             Some(index) => Listening::Band(index),
             None => Listening::Around(f64::from(scale.frequency(mouse.x))),
         })
@@ -362,6 +421,8 @@ impl Graph {
             if response.drag_stopped() {
                 drag.for_each_param(params, |param| set.end(param));
                 self.drag = None;
+                // The user may want to correct it right away.
+                self.reached = Some(index);
             }
         }
 
