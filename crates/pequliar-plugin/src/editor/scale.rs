@@ -18,7 +18,10 @@ pub const STEP: f32 = 2.0;
 #[derive(Clone, Copy)]
 pub struct Scale {
     pub area: Rect,
-    /// How far the graph reaches up and down, in dB.
+    /// The height of 0 dB. This is above the center of the area, so the graph
+    /// reaches farther down than up.
+    pub middle: f32,
+    /// The gain at the top, in dB.
     pub gain_range: f32,
     /// The frequency at the right edge.
     pub highest: f32,
@@ -38,11 +41,11 @@ impl Scale {
     }
 
     pub fn y(&self, gain_db: f32) -> f32 {
-        self.area.center().y - gain_db / self.gain_range * self.area.height() / 2.0
+        self.middle - gain_db / self.gain_range * (self.middle - self.area.top())
     }
 
     pub fn gain_db(&self, y: f32) -> f32 {
-        (self.area.center().y - y) / self.area.height() * 2.0 * self.gain_range
+        (self.middle - y) / (self.middle - self.area.top()) * self.gain_range
     }
 
     /// The highest frequency that the audio can hold.
@@ -71,7 +74,16 @@ impl Scale {
 
     /// Where to draw a band's handle, so that it always stays in sight.
     pub fn handle(&self, band: &BandParams) -> Pos2 {
-        let position = self.position(band);
+        self.in_sight(self.position(band))
+    }
+
+    /// Where the end of a band's dynamic range is.
+    pub fn range_end(&self, band: &BandParams) -> Pos2 {
+        let gain = band.gain.value() + band.dynamic_range();
+        pos2(self.x(band.frequency.value()), self.y(gain))
+    }
+
+    pub fn in_sight(&self, position: Pos2) -> Pos2 {
         let visible = self.area.y_range().shrink(HANDLE_RADIUS + 13.0);
         pos2(position.x, visible.clamp(position.y))
     }

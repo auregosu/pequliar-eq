@@ -15,9 +15,9 @@ use serde::{Deserialize, Serialize};
 use super::theme;
 use crate::shared::Shared;
 
-pub const WIDTH: f32 = 70.0;
-const GAP: f32 = 6.0;
-const BAR_WIDTH: f32 = 11.0;
+pub const WIDTH: f32 = 50.0;
+const GAP: f32 = 4.0;
+const BAR_WIDTH: f32 = 8.0;
 /// The distance between two lines of the scale, in dB.
 const SCALE_STEP: i32 = 6;
 /// How fast the peak bars fall, in dB per second.
@@ -183,14 +183,14 @@ impl Meter {
             pos2(center, area.top() + 25.0),
             Align2::CENTER_TOP,
             number(large),
-            FontId::proportional(14.0),
+            FontId::proportional(13.0),
             if clips { theme::WARNING } else { theme::TEXT },
         );
         ui.painter().text(
             pos2(center, area.top() + 41.0),
             Align2::CENTER_TOP,
             small,
-            FontId::proportional(10.0),
+            FontId::proportional(9.5),
             theme::DIM,
         );
     }
@@ -209,8 +209,8 @@ fn mode_button(ui: &mut Ui, area: Rect, mode: &mut Mode) {
     let place = Rect::from_min_size(area.min, vec2(area.width(), 20.0));
     ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
         // Leaves enough space for the longest name beside the arrow.
-        ui.spacing_mut().button_padding.x = 5.0;
-        let name = RichText::new(mode.name()).size(12.0);
+        ui.spacing_mut().button_padding.x = 2.0;
+        let name = RichText::new(mode.name()).size(10.0);
         let button = Button::new(name).min_size(place.size());
         let (response, _) = MenuButton::from_button(button).ui(ui, |ui| {
             for choice in Mode::ALL {
@@ -224,8 +224,8 @@ fn mode_button(ui: &mut Ui, area: Rect, mode: &mut Mode) {
             }
         });
         // The same arrow as on the other menus that show a choice.
-        let arrow = response.rect.right_center() - vec2(8.0, 0.0);
-        let corners = [vec2(-4.5, -3.0), vec2(4.5, -3.0), vec2(0.0, 4.0)];
+        let arrow = response.rect.right_center() - vec2(4.5, 0.0);
+        let corners = [vec2(-3.0, -2.0), vec2(3.0, -2.0), vec2(0.0, 2.5)];
         let corners = corners.map(|corner| arrow + corner).to_vec();
         let shape = Shape::convex_polygon(corners, theme::TEXT, Stroke::NONE);
         ui.painter().add(shape);
@@ -246,13 +246,13 @@ fn draw_scale(ui: &Ui, area: Rect, mode: Mode) {
     let bars_end = area.left() + 2.0 * BAR_WIDTH + 2.0;
     for level in (bottom..=top).step_by(SCALE_STEP as usize) {
         let y = height(area, mode, level as f32);
-        ui.painter()
-            .hline(bars_end..=bars_end + 3.0, y, Stroke::new(1.0, theme::DIM));
+        // Naming the unit once is enough.
+        let unit = if level == 0 { mode.unit() } else { "" };
         ui.painter().text(
-            pos2(bars_end + 6.0, y),
+            pos2(bars_end + 3.0, y),
             Align2::LEFT_CENTER,
-            format!("{level}{}", mode.unit()),
-            FontId::proportional(10.0),
+            format!("{level}{unit}"),
+            FontId::proportional(9.5),
             theme::DIM,
         );
     }

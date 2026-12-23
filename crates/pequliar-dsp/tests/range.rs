@@ -60,7 +60,7 @@ fn shelves_and_cuts_change_everything_on_one_side() {
 fn only_the_range_gets_through() {
     for center in [40.0, 100.0, 1_000.0, 5_000.0, 12_000.0] {
         let range = FrequencyRange::around(center, 1.0);
-        let filter = range.filter(SAMPLE_RATE).unwrap();
+        let filter = range.filter(SAMPLE_RATE, Slope::Db96).unwrap();
         let gains = measure_db(
             &filter,
             SAMPLE_RATE,
@@ -85,7 +85,7 @@ fn narrow_and_wide_ranges_work_too() {
             if range.low < 15.0 || range.high > 18_000.0 {
                 continue;
             }
-            let filter = range.filter(SAMPLE_RATE).unwrap();
+            let filter = range.filter(SAMPLE_RATE, Slope::Db96).unwrap();
             let inside = measure_db(&filter, SAMPLE_RATE, &[range.low, center, range.high]);
             let case = format!("{octaves} octaves around {center} Hz: {inside:?}");
             assert!((inside[0] + 3.0).abs() < 1.0, "{case}");
@@ -104,7 +104,7 @@ fn an_open_end_stays_open() {
         high: 500.0,
     };
     let gains = measure_db(
-        &low.filter(SAMPLE_RATE).unwrap(),
+        &low.filter(SAMPLE_RATE, Slope::Db96).unwrap(),
         SAMPLE_RATE,
         &[20.0, 1_000.0],
     );
@@ -115,7 +115,7 @@ fn an_open_end_stays_open() {
         high: f64::INFINITY,
     };
     let gains = measure_db(
-        &high.filter(SAMPLE_RATE).unwrap(),
+        &high.filter(SAMPLE_RATE, Slope::Db96).unwrap(),
         SAMPLE_RATE,
         &[2_500.0, 20_000.0],
     );
@@ -125,7 +125,7 @@ fn an_open_end_stays_open() {
         low: 0.0,
         high: f64::INFINITY,
     };
-    assert_eq!(all.filter(SAMPLE_RATE), None);
+    assert_eq!(all.filter(SAMPLE_RATE, Slope::Db96), None);
 }
 
 #[test]

@@ -3,10 +3,14 @@
 
 //! The top of the window: undo, versions and the range of the graph.
 
-use egui::{Align, Button, ComboBox, Layout, RichText, Ui};
-use nice_plug::context::gui::GuiContext;
+use egui::{
+    Align, Align2, Button, ComboBox, Layout, Rect, Response, RichText, Sense, TextStyle, Ui, vec2,
+};
+use nice_plug::{context::gui::GuiContext, prelude::Enum};
+use pequliar_dsp::LinearPhase;
 
-use super::{App, state::UiState, theme};
+use super::{App, controls::choice, state::UiState, theme};
+use crate::params::FilterLength;
 
 impl App {
     pub fn header(&mut self, ui: &mut Ui, state: &mut UiState, host: &GuiContext) {
@@ -32,17 +36,13 @@ impl App {
         }
         ui.add_space(12.0);
 
-        for (name, is_b) in [("A", false), ("B", true)] {
-            let button = Button::selectable(state.b_is_active == is_b, name);
-            let hint = "Switch between two versions of the EQ";
-            if ui.add(button).on_hover_text(hint).clicked() && state.b_is_active != is_b {
-                // A version that was never touched starts as a copy.
-                let current = self.editing.save();
-                if let Some(other) = state.other_version.replace(current) {
-                    self.editing.load(&other, host);
-                }
-                state.b_is_active = is_b;
+        if version_switch(ui, state.b_is_active).clicked() {
+            // A version that was never touched starts as a copy.
+            let current = self.editing.save();
+            if let Some(other) = state.other_version.replace(current) {
+                self.editing.load(&other, host);
             }
+            state.b_is_active = !state.b_is_active;
         }
         let copy_to = if state.b_is_active {
             "Copy to A"
@@ -64,6 +64,81 @@ impl App {
                     }
                 });
             ui.label(RichText::new("Range").color(theme::DIM));
+            ui.add_space(8.0);
+            self.phase(ui, host);
         });
     }
+
+    /// How the bands are run, from right to left.
+    fn phase(&mut self, ui: &mut Ui, host: &GuiContext) {
+        let set = &mut self.editing.setter(host);
+        if self.params.linear_length().is_some() {
+            let rate = f64::from(self.shared.sample_rate());
+            // A higher sample rate needs more samples for the same filter.
+            let name = |length: FilterLength| {
+                let samples = LinearPhase::length_of(length.samples(), rate);
+                format!("{samples} samples")
+            };
+            let delay = |length: FilterLength| {
+                let samples = LinearPhase::latency_of(length.samples(), rate);
+                format!("{:.0} ms delay", samples as f64 / rate * 1_000.0)
+            };
+            let param = &self.params.filter_length;
+            let current = param.value();
+            let hint = format!(
+                "The length of the filter, with {}. A longer one is more exact at low \
+                 frequencies, but it delays the sound more.",
+                delay(current)
+            );
+            ComboBox::from_id_salt("filter length")
+                .selected_text(name(current))
+                .width(116.0)
+                .show_ui(ui, |ui| {
+                    for index in 0..FilterLength::variants().len() {
+                        let length = FilterLength::from_index(index);
+                        let text = format!("{}, {}", name(length), delay(length));
+                        if ui.selectable_label(length == current, text).clicked() {
+                            set.set(param, length);
+                            ui.close();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(hint);
+        }
+        let hint = "Linear phase changes only the level of each frequency and not its phase, but \
+                    it delays the sound";
+        choice(ui, set, &[&self.params.phase], hint, 100.0);
+    }
+}
+
+/// One button for both versions of the EQ. The one in use stands out.
+fn version_switch(ui: &mut Ui, b_is_active: bool) -> Response {
+    const SIDE: f32 = 24.0;
+
+    let (area, response) = ui.allocate_exact_size(vec2(2.0 * SIDE, 20.0), Sense::click());
+    let widget = ui.style().interact(&response);
+    ui.painter().rect_filled(area, 4.0, widget.weak_bg_fill);
+    let font = TextStyle::Button.resolve(ui.style());
+    for (index, name) in ["A", "B"].into_iter().enumerate() {
+        let is_active = b_is_active == (index == 1);
+        let corner = area.min + vec2(index as f32 * SIDE, 0.0);
+        let side = Rect::from_min_size(corner, vec2(SIDE, area.height()));
+        let color = if is_active {
+            let fill = ui.visuals().selection.bg_fill;
+            ui.painter().rect_filled(side, 4.0, fill);
+            theme::CURVE
+        } else {
+            theme::DIM
+        };
+        let painter = ui.painter();
+        painter.text(
+            side.center(),
+            Align2::CENTER_CENTER,
+            name,
+            font.clone(),
+            color,
+        );
+    }
+    response.on_hover_text("Switch between two versions of the EQ")
 }

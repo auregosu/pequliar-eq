@@ -13,14 +13,15 @@ use pequliar_dsp::Shape;
 
 use super::{
     App,
-    controls::{Quantity, choice, knob},
-    draw,
+    controls::{Quantity, choice, gain_knob, knob},
+    draw, dynamics_panel,
     icons::{Icon, icon_button},
     selection::each,
     theme,
 };
-use crate::params::BandParams;
+use crate::params::{BandParams, EqParams};
 
+/// Without the part for the dynamics.
 const WIDTH: f32 = 496.0;
 /// Without the bump.
 const HEIGHT: f32 = 104.0;
@@ -28,6 +29,7 @@ const HEIGHT: f32 = 104.0;
 const BUMP: f32 = 14.0;
 /// Leaves the frequencies at the bottom of the graph in sight.
 const DISTANCE_TO_BOTTOM: f32 = 24.0;
+const DISTANCE_TO_SIDE: f32 = 6.0;
 /// The same on both sides, so that the knobs are in the middle.
 const SIDE_WIDTH: f32 = 120.0;
 /// How visible the box is while it lets the user reach the graph behind it.
@@ -35,6 +37,8 @@ const GHOST: f32 = 0.25;
 
 const HINT: &str = "Double-click the graph to add a band. Drag it to move it, scroll over it to \
                     change its Q, and right-click it for more.\n\
+                    Drag the ring around the gain knob to make the gain follow the sound, or \
+                    scroll over the band with Ctrl.\n\
                     Drag over an empty space to select several bands. Hold Ctrl to drag a band in \
                     only one direction.\n\
                     Hold Alt for finer steps, and Shift to hear only the frequencies under the \
@@ -47,11 +51,17 @@ enum Action {
     Delete,
 }
 
-/// Where the box goes on the graph.
-pub fn area(graph: Rect) -> Rect {
-    let size = vec2(WIDTH, HEIGHT + BUMP);
+/// Where the box goes on the graph. It is wider for dynamic bands.
+pub fn area(graph: Rect, is_dynamic: bool) -> Rect {
+    let mut size = vec2(WIDTH, HEIGHT + BUMP);
+    let mut left = graph.center().x - size.x / 2.0;
+    if is_dynamic {
+        size.x += dynamics_panel::WIDTH;
+        // The main part stays in the middle if there is enough space.
+        left = left.min(graph.right() - DISTANCE_TO_SIDE - size.x);
+    }
     let bottom = graph.bottom() - DISTANCE_TO_BOTTOM;
-    Rect::from_min_size(pos2(graph.center().x - size.x / 2.0, bottom - size.y), size)
+    Rect::from_min_size(pos2(left, bottom - size.y), size)
 }
 
 impl App {
@@ -63,7 +73,8 @@ impl App {
             }
             return;
         };
-        let area = area(graph);
+        let is_dynamic = self.graph.selected.is_dynamic(&self.params);
+        let area = area(graph, is_dynamic);
         let is_ghost = self.graph.needs_space();
         // In a layer of its own, the box can let the mouse through to the graph.
         let layer = Area::new(ui.scope_id().with("band panel"))
@@ -77,7 +88,8 @@ impl App {
             }
             // Keeps the mouse away from the graph behind the box.
             ui.allocate_rect(area, Sense::click_and_drag());
-            draw::panel(ui.painter(), area, BUMP);
+            draw::panel(ui.painter(), area, WIDTH, BUMP);
+            let (area, dynamics) = area.split_left_right_at_x(area.left() + WIDTH);
 
             let mut base = area.shrink2(vec2(14.0, 0.0));
             base.set_top(area.top() + BUMP);
@@ -93,6 +105,11 @@ impl App {
             });
             let mut action = None;
             column(ui, right, |ui| action = self.actions(ui, main, host));
+            if is_dynamic {
+                let mut area = dynamics;
+                area.min.y += BUMP;
+                self.dynamics(ui, area, main, host);
+            }
 
             let set = &mut self.editing.setter(host);
             let selected = &mut self.graph.selected;
@@ -144,7 +161,9 @@ impl App {
         let (any, with) = those_with(&bands, Shape::uses_gain);
         ui.add_enabled_ui(any, |ui| {
             let gains = each(&with, |band| &band.gain);
-            knob(ui, set, &gains, Quantity::Gain, "Gain", color, large);
+            let ranges = each(&with, |band| &band.dynamics.range);
+            let shift = self.shared.activity[index_of(with[0], &self.params)].shift();
+            gain_knob(ui, set, &gains, &ranges, shift, color, large);
         });
         let (any, with) = those_with(&bands, Shape::uses_q);
         ui.add_enabled_ui(any, |ui| {
@@ -251,6 +270,11 @@ fn color(main: usize, bands: &[&BandParams]) -> Color32 {
     } else {
         theme::DIM
     }
+}
+
+pub fn index_of(band: &BandParams, params: &EqParams) -> usize {
+    let is_same = |other: &BandParams| std::ptr::eq(other, band);
+    params.bands.iter().position(is_same).unwrap_or_default()
 }
 
 /// The bands that a control does something for, and whether there are any. If

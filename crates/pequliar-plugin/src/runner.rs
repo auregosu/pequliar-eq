@@ -3,9 +3,7 @@
 
 //! Keeps a band up to date with settings that change while it runs.
 
-use pequliar_dsp::{Band, FilterSettings, Placement};
-
-pub type BandSettings = (FilterSettings, Placement);
+use pequliar_dsp::{Band, BandSettings};
 
 #[derive(Default)]
 pub struct Runner {
@@ -19,10 +17,6 @@ impl Runner {
     pub fn set_sample_rate(&mut self, sample_rate: f64) {
         *self = Self::default();
         self.band.set_sample_rate(sample_rate);
-    }
-
-    pub fn applied(&self) -> Option<BandSettings> {
-        self.applied
     }
 
     /// `None` makes the band do nothing.

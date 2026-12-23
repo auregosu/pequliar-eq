@@ -50,17 +50,23 @@ impl Coefficients {
         }
     }
 
-    /// The square of the gain at `frequency`, as a plain multiplier.
-    pub(crate) fn squared_gain_at(&self, sample_rate: f64, frequency: f64) -> f64 {
+    /// The square of the gain, as a fraction, for the frequency with this
+    /// [`half_sine`].
+    #[inline]
+    pub(crate) fn squared_gain(&self, half_sine: f64) -> (f64, f64) {
         // At 0 Hz and at half the sample rate a biquad is a simple sum, and in
         // between its squared gain is a blend of three terms. Written this way
         // it stays accurate at very low frequencies.
-        let p1 = (TAU * frequency / sample_rate / 2.0).sin().powi(2);
+        let p1 = half_sine;
         let p0 = 1.0 - p1;
         let blend = |c0: f64, c1: f64, c2: f64| {
-            (c0 + c1 + c2).powi(2) * p0 + (c0 - c1 + c2).powi(2) * p1 - 16.0 * c0 * c2 * p0 * p1
+            let (low, high) = (c0 + c1 + c2, c0 - c1 + c2);
+            low * low * p0 + high * high * p1 - 16.0 * c0 * c2 * p0 * p1
         };
-        (blend(self.b0, self.b1, self.b2) / blend(1.0, self.a1, self.a2)).max(0.0)
+        (
+            blend(self.b0, self.b1, self.b2).max(0.0),
+            blend(1.0, self.a1, self.a2),
+        )
     }
 
     /// How far an all-pass turns the phase at `frequency`, in radians. Only for
@@ -79,6 +85,12 @@ impl Coefficients {
         // zero, so `atan2` never jumps.
         -order * angle - 2.0 * imaginary.atan2(real)
     }
+}
+
+/// The square of the sine of half the angle that a wave turns per sample.
+/// `frequency` is relative to the sample rate.
+pub(crate) fn half_sine(frequency: f64) -> f64 {
+    (TAU * frequency / 2.0).sin().powi(2)
 }
 
 /// Anything quieter than this, about -600 dB, counts as silence.

@@ -14,6 +14,9 @@ use super::{
 };
 use crate::params::{BAND_COUNT, BandParams, EqParams};
 
+/// The dynamic range that a band gets from the menu, in dB.
+const FIRST_RANGE: f32 = -6.0;
+
 /// A new band only exists once the audio thread has seen it.
 const TIME_TO_APPEAR: Duration = Duration::from_millis(500);
 
@@ -115,9 +118,14 @@ impl Selection {
         if ui.add_enabled(!bands.is_empty(), button).clicked() {
             for band in bands {
                 set.set(&band.gain, -band.gain.value());
+                let range = &band.dynamics.range;
+                if range.value() != 0.0 {
+                    set.set(range, -range.value());
+                }
             }
         }
     }
+
     pub fn zero_gain_button(&self, ui: &mut Ui, params: &EqParams, set: &mut Setter) {
         let bands = self.with_gain(params);
         let button = Button::new("Zero gain");
@@ -125,6 +133,35 @@ impl Selection {
             for band in bands {
                 set.set(&band.gain, 0.0);
             }
+        }
+    }
+
+    pub fn is_dynamic(&self, params: &EqParams) -> bool {
+        !self.dynamic(params).is_empty()
+    }
+
+    /// The selected bands whose gain follows the sound.
+    pub fn dynamic<'a>(&self, params: &'a EqParams) -> Vec<&'a BandParams> {
+        let mut bands = self.bands(params);
+        bands.retain(|band| band.is_dynamic());
+        bands
+    }
+
+    fn dynamic_button(&self, ui: &mut Ui, params: &EqParams, set: &mut Setter) {
+        let bands = self.with_gain(params);
+        let (name, range) = if self.is_dynamic(params) {
+            ("Make static", 0.0)
+        } else {
+            ("Make dynamic", FIRST_RANGE)
+        };
+        if ui
+            .add_enabled(!bands.is_empty(), Button::new(name))
+            .clicked()
+        {
+            for band in bands {
+                set.set(&band.dynamics.range, range);
+            }
+            ui.close();
         }
     }
 
@@ -203,6 +240,7 @@ impl Selection {
         ui.separator();
         self.invert_gain_button(ui, params, set);
         self.zero_gain_button(ui, params, set);
+        self.dynamic_button(ui, params, set);
         ui.separator();
         let duplicate = Button::new("Duplicate");
         if ui.add_enabled(self.has_space(params), duplicate).clicked() {

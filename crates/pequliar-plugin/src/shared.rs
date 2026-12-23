@@ -3,14 +3,19 @@
 
 //! What the audio thread and the interface tell each other.
 //!
-//! The audio thread may never wait, so there are no locks here. It writes to
+//! The audio thread may never wait, so it uses no locks. It writes to
 //! plain atomic numbers, and the interface reads whatever is there. In the
 //! worst case a picture mixes samples from two moments, which nobody can see.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{
+    Mutex, MutexGuard,
+    atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
+};
 
 use nice_plug::prelude::AtomicF32;
 use pequliar_dsp::{FrequencyRange, Readings};
+
+use crate::{params::BAND_COUNT, reaper::Routing};
 
 /// Must be a power of two, and hold the largest spectrum window.
 const TAP_LENGTH: usize = 16_384;
@@ -24,6 +29,8 @@ pub struct Shared {
     pub input: Tap,
     pub output: Tap,
     pub listen: ListenRequest,
+    /// What the dynamics of each band are doing.
+    pub activity: [Activity; BAND_COUNT],
     sample_rate: AtomicF32,
     /// The rate in the project settings, or zero if there is none.
     project_rate: AtomicF32,
@@ -32,6 +39,8 @@ pub struct Shared {
     /// The [`Readings`] in the order of its fields.
     readings: [AtomicF32; 7],
     restart_integrated: AtomicBool,
+    /// What REAPER last said about the track. The audio thread never uses this.
+    routing: Mutex<Option<Routing>>,
 }
 
 impl Default for Shared {
@@ -40,11 +49,13 @@ impl Default for Shared {
             input: Tap::default(),
             output: Tap::default(),
             listen: ListenRequest::default(),
+            activity: Default::default(),
             sample_rate: AtomicF32::new(48_000.0),
             project_rate: AtomicF32::new(0.0),
             peaks: Default::default(),
             readings: Default::default(),
             restart_integrated: AtomicBool::new(false),
+            routing: Mutex::default(),
         };
         shared.set_readings(&Readings::default());
         shared
@@ -72,6 +83,13 @@ impl Shared {
     pub fn set_project_rate(&self, rate: Option<f32>) {
         self.project_rate
             .store(rate.unwrap_or(0.0), Ordering::Relaxed);
+    }
+
+    /// `None` if this isn't REAPER.
+    pub fn routing(&self) -> MutexGuard<'_, Option<Routing>> {
+        self.routing
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     pub fn add_peak(&self, frame: [f32; 2]) {
@@ -122,12 +140,64 @@ impl Shared {
     }
 }
 
+/// What the dynamics of a band are doing now, in dB.
+#[derive(Default)]
+pub struct Activity {
+    /// How far they have moved the gain.
+    pub shift: AtomicF32,
+    /// The level of the sound that they react to.
+    pub level: AtomicF32,
+    /// The thresholds, which move if they are automatic.
+    pub thresholds: [AtomicF32; 2],
+}
+
+impl Activity {
+    pub fn shift(&self) -> f32 {
+        self.shift.load(Ordering::Relaxed)
+    }
+
+    pub fn level(&self) -> f32 {
+        self.level.load(Ordering::Relaxed)
+    }
+
+    pub fn thresholds(&self) -> [f32; 2] {
+        [0, 1].map(|end| self.thresholds[end].load(Ordering::Relaxed))
+    }
+}
+
 /// What the user wants to hear on its own.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Listen {
     pub range: FrequencyRange,
-    /// The index of the band that changes the sound first, if any.
-    pub band: Option<usize>,
+    pub source: Source,
+}
+
+/// Where the sound comes from that the user listens to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Source {
+    Input,
+    /// The input after the band with this index.
+    Band(usize),
+    /// What the dynamics of this band react to.
+    Trigger(usize),
+}
+
+impl Source {
+    fn to_number(self) -> usize {
+        match self {
+            Self::Input => 0,
+            Self::Band(index) => 1 + index,
+            Self::Trigger(index) => 1 + BAND_COUNT + index,
+        }
+    }
+
+    fn from_number(number: usize) -> Self {
+        match number {
+            0 => Self::Input,
+            1..=BAND_COUNT => Self::Band(number - 1),
+            _ => Self::Trigger(number - 1 - BAND_COUNT),
+        }
+    }
 }
 
 /// How the interface asks for a [`Listen`].
@@ -136,9 +206,9 @@ pub struct ListenRequest {
     /// Both ends as `f32` bits, in one number so that they always belong
     /// together. Zero means that the user wants to hear the normal output.
     range: AtomicU64,
-    /// The index of the band plus one, or zero for no band. If this comes a
-    /// moment later than the range, nobody hears it, because both change softly.
-    band: AtomicUsize,
+    /// The [`Source`]. If this comes a moment later than the range, nobody hears
+    /// it, because both change softly.
+    source: AtomicUsize,
     /// How many samples ago the interface last asked.
     age: AtomicU32,
 }
@@ -146,9 +216,8 @@ pub struct ListenRequest {
 impl ListenRequest {
     /// The interface calls this for every frame that it draws.
     pub fn set(&self, listen: Option<Listen>) {
-        let band = listen.and_then(|listen| listen.band);
-        self.band
-            .store(band.map_or(0, |index| index + 1), Ordering::Relaxed);
+        let source = listen.map_or(0, |listen| listen.source.to_number());
+        self.source.store(source, Ordering::Relaxed);
         let bits = |frequency: f64| u64::from((frequency as f32).to_bits());
         let range = listen.map_or(0, |Listen { range, .. }| {
             bits(range.low) << 32 | bits(range.high)
@@ -174,7 +243,7 @@ impl ListenRequest {
                 low: frequency(range >> 32),
                 high: frequency(range),
             },
-            band: self.band.load(Ordering::Relaxed).checked_sub(1),
+            source: Source::from_number(self.source.load(Ordering::Relaxed)),
         })
     }
 }
@@ -226,7 +295,7 @@ mod tests {
             low: 500.0,
             high: f64::INFINITY,
         },
-        band: Some(0),
+        source: Source::Band(0),
     };
 
     #[test]
@@ -262,12 +331,12 @@ mod tests {
         assert_eq!(request.get(16), None);
         request.set(Some(LISTEN));
         assert_eq!(request.get(16), Some(LISTEN));
-        let without_band = Listen {
-            band: None,
-            ..LISTEN
-        };
-        request.set(Some(without_band));
-        assert_eq!(request.get(16), Some(without_band));
+        let last = BAND_COUNT - 1;
+        for source in [Source::Input, Source::Band(last), Source::Trigger(0)] {
+            let listen = Listen { source, ..LISTEN };
+            request.set(Some(listen));
+            assert_eq!(request.get(16), Some(listen));
+        }
         request.set(None);
         assert_eq!(request.get(16), None);
     }

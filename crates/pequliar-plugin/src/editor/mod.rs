@@ -19,7 +19,9 @@ use nice_plug_egui::{
 mod band_panel;
 mod controls;
 mod copies;
+mod detector;
 mod draw;
+mod dynamics_panel;
 mod edit;
 mod footer;
 mod graph;
@@ -32,10 +34,11 @@ mod selection;
 mod spectrum;
 mod state;
 mod theme;
+mod thresholds;
 
 use crate::{params::EqParams, shared::Shared};
 use edit::Editing;
-use graph::{Graph, Spectra};
+use graph::{Graph, Live};
 use keyboard::{Keyboard, ctrl_held};
 use meter::Meter;
 use scale::Scale;
@@ -43,8 +46,11 @@ use spectrum::{Compared, Spectrum};
 use state::AnalyzerSettings;
 pub use state::UiState;
 
-const DEFAULT_SIZE: [f32; 2] = [960.0, 600.0];
-const MIN_SIZE: [f32; 2] = [760.0, 440.0];
+const DEFAULT_SIZE: [f32; 2] = [1120.0, 720.0];
+/// The default size in version 0.1.0. Projects save the size, even if nobody
+/// chose it, so this one now stands for the default.
+const OLD_DEFAULT_SIZE: [f32; 2] = [960.0, 600.0];
+const MIN_SIZE: [f32; 2] = [820.0, 440.0];
 
 /// The usual ones, for the graph.
 const SAMPLE_RATES: [f32; 4] = [44_100.0, 48_000.0, 96_000.0, 192_000.0];
@@ -54,7 +60,12 @@ const FOOTER_HEIGHT: f32 = 38.0;
 
 pub type EqEditor = EguiEditor<App>;
 
-pub fn create(params: Arc<EqParams>, shared: Arc<Shared>) -> Option<EqEditor> {
+/// `ask_for_routing` makes the main thread update [`Shared::routing`].
+pub fn create(
+    params: Arc<EqParams>,
+    shared: Arc<Shared>,
+    ask_for_routing: Box<dyn Fn() + Send>,
+) -> Option<EqEditor> {
     let [width, height] = DEFAULT_SIZE;
     let [min_width, min_height] = MIN_SIZE;
     create_egui_editor(
@@ -66,13 +77,14 @@ pub fn create(params: Arc<EqParams>, shared: Arc<Shared>) -> Option<EqEditor> {
                 ResizeHint::RESIZABLE
                     .with_min_logical_size(LogicalSize::new(min_width, min_height)),
             ),
-        App::new(params, shared),
+        App::new(params, shared, ask_for_routing),
     )
 }
 
 pub struct App {
     params: Arc<EqParams>,
     shared: Arc<Shared>,
+    ask_for_routing: Box<dyn Fn() + Send>,
     editing: Editing,
     /// Only there while the window is open.
     host: Option<GuiContext>,
@@ -87,11 +99,16 @@ pub struct App {
 }
 
 impl App {
-    fn new(params: Arc<EqParams>, shared: Arc<Shared>) -> Self {
+    fn new(
+        params: Arc<EqParams>,
+        shared: Arc<Shared>,
+        ask_for_routing: Box<dyn Fn() + Send>,
+    ) -> Self {
         Self {
             editing: Editing::new(&params),
             params,
             shared,
+            ask_for_routing,
             host: None,
             keyboard: Keyboard::default(),
             restore_size: false,
@@ -154,24 +171,29 @@ impl App {
             self.update_spectra(ui, &state.analyzer);
         }
         let graph_rate = state.analyzer.graph_rate(self.shared.project_rate());
+        let is_dynamic = self.graph.selected.is_dynamic(&self.params);
+        let panel_area = band_panel::area(graph_area, is_dynamic);
         let scale = Scale {
             area: graph_area,
+            // The band panel leaves the whole range up and down in sight,
+            // together with handles at its lower end.
+            middle: (graph_area.top() + panel_area.top() - 12.0) / 2.0,
             gain_range: state.gain_range,
             // Bands always go up to 20 kHz, so the graph has to show that.
             highest: graph_rate.max(SAMPLE_RATES[0]) / 2.0,
             sample_rate: f64::from(self.shared.sample_rate()),
         };
         let shown = state.analyzer.shown().map(|shown| *shown);
-        let spectra = Spectra {
+        let live = Live {
             settings: &state.analyzer,
             spectra: &self.spectra,
             shown,
+            shifts: std::array::from_fn(|band| self.shared.activity[band].shift()),
         };
         let set = &mut self.editing.setter(host);
-        let panel_area = band_panel::area(graph_area);
         let listen = self
             .graph
-            .show(ui, &self.params, set, scale, panel_area, &spectra);
+            .show(ui, &self.params, set, scale, panel_area, &live);
         self.shared.listen.set(listen);
         self.meter
             .show(ui, meter_area, &mut state.meter, &self.shared);
@@ -209,6 +231,8 @@ impl NiceEguiApp for App {
         self.restore_size = true;
         // The project may have been loaded or automated since last time.
         self.editing.forget_history();
+        // To see if a band reacts to a channel that is gone.
+        (self.ask_for_routing)();
         Ok(())
     }
 
@@ -220,8 +244,13 @@ impl NiceEguiApp for App {
         let params = self.params.clone();
         let mut state = lock(&params);
 
-        if std::mem::take(&mut self.restore_size) && state.size != DEFAULT_SIZE {
-            ui.send_viewport_cmd(ViewportCommand::InnerSize(state.size.into()));
+        if std::mem::take(&mut self.restore_size) {
+            if state.size == OLD_DEFAULT_SIZE {
+                state.size = DEFAULT_SIZE;
+            }
+            if state.size != DEFAULT_SIZE {
+                ui.send_viewport_cmd(ViewportCommand::InnerSize(state.size.into()));
+            }
         }
 
         // Leave the keyboard to the DAW, so that the space bar still plays,

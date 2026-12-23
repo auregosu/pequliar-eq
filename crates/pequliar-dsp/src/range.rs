@@ -37,7 +37,7 @@ impl FrequencyRange {
 
     /// The filter that lets only this range through, or `None` if that is
     /// everything.
-    pub fn filter(&self, sample_rate: f64) -> Option<FilterSettings> {
+    pub fn filter(&self, sample_rate: f64, slope: Slope) -> Option<FilterSettings> {
         let has_low_end = self.low > Self::LOWEST;
         let has_high_end = self.high < Self::HIGHEST.min(sample_rate * 0.45);
         let center = (self.low * self.high).sqrt();
@@ -50,7 +50,7 @@ impl FrequencyRange {
         };
         Some(FilterSettings {
             shape,
-            slope: Slope::Db96,
+            slope,
             frequency,
             gain_db: 0.0,
             q,

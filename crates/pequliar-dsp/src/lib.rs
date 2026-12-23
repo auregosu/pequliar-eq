@@ -5,18 +5,24 @@
 //!
 //! A [`FilterSettings`] describes one filter the way a user thinks about it.
 //! [`FilterSettings::design`] turns it into a [`Cascade`] of biquads, and a
-//! [`Band`] runs that cascade on stereo audio.
+//! [`Band`] runs that cascade on stereo audio. [`LinearPhase`] runs all bands
+//! together without changing the phase, but with a delay. [`Dynamics`] lets the
+//! gain of a band follow the sound.
 
 mod analog;
 mod band;
 mod biquad;
+mod dynamics;
 mod filter;
+mod linear;
 mod matched;
 mod meter;
 mod range;
 
-pub use band::{Band, Placement};
+pub use band::{Band, BandSettings, Placement};
 pub use biquad::{Biquad, Coefficients};
+pub use dynamics::{Curve, Dynamics, DynamicsSettings};
 pub use filter::{Cascade, FilterSettings, MAX_SECTIONS, Shape, Slope};
+pub use linear::LinearPhase;
 pub use meter::{Meter, Readings, SILENCE_DB};
 pub use range::FrequencyRange;

@@ -8,7 +8,8 @@ use nice_plug::params::FloatParam;
 use pequliar_dsp::{FrequencyRange, Shape};
 
 use super::{
-    controls::{Quantity, speed, wheel, wheel_clicks},
+    band_panel::index_of,
+    controls::{Quantity, Slide, speed, wheel, wheel_clicks},
     copies::BandCopy,
     draw::{self, DrawnBand},
     edit::Setter,
@@ -19,8 +20,10 @@ use super::{
     state::AnalyzerSettings,
 };
 use crate::{
-    params::{BandParams, EqParams, MAX_FREQUENCY, MAX_GAIN, MIN_FREQUENCY, ShapeChoice},
-    shared::Listen,
+    params::{
+        BAND_COUNT, BandParams, EqParams, MAX_FREQUENCY, MAX_GAIN, MIN_FREQUENCY, ShapeChoice,
+    },
+    shared::{Listen, Source},
 };
 
 /// How close to a handle the mouse must be to listen to that band's range.
@@ -37,11 +40,13 @@ const LISTEN_STRETCH: f64 = 2.0;
 /// How far the mouse must move before it is clear in which direction.
 const AXIS_DISTANCE: f32 = 4.0;
 
-/// The two spectra behind the curve.
-pub struct Spectra<'a> {
+/// What the sound is doing now.
+pub struct Live<'a> {
     pub settings: &'a AnalyzerSettings,
     pub spectra: &'a [Spectrum; 2],
     pub shown: [bool; 2],
+    /// How far the dynamics have moved the gain of each band, in dB.
+    pub shifts: [f32; BAND_COUNT],
 }
 
 pub struct Graph {
@@ -57,6 +62,11 @@ pub struct Graph {
     /// How much of the spectrum to listen to away from the bands, in octaves.
     /// The project doesn't save this, so it starts again with the plugin.
     listen_octaves: f64,
+    /// The end of the trigger's frequencies that the user drags.
+    trigger_drag: Option<TriggerDrag>,
+    /// The band panel asks for this while the user wants to hear what a band
+    /// reacts to.
+    pub heard_trigger: Option<Listen>,
 }
 
 impl Default for Graph {
@@ -68,6 +78,8 @@ impl Default for Graph {
             box_start: None,
             menu_pastes: false,
             listen_octaves: LISTEN_OCTAVES,
+            trigger_drag: None,
+            heard_trigger: None,
         }
     }
 }
@@ -81,9 +93,25 @@ enum Listening {
     Around(f64),
 }
 
+struct TriggerDrag {
+    /// Whether this is the second of the two ends.
+    is_second: bool,
+    x: f32,
+    slide: Slide,
+}
+
+/// What the user can drag up and down.
+#[derive(Clone, Copy, PartialEq)]
+enum Held {
+    Handle,
+    /// The end of the dynamic range.
+    RangeEnd,
+}
+
 struct Drag {
     /// The band under the mouse. The other selected bands move along.
     main: usize,
+    held: Held,
     bands: Vec<Dragged>,
     /// How far the mouse has moved them.
     distance: Vec2,
@@ -107,6 +135,20 @@ struct Dragged {
     has_gain: bool,
 }
 
+/// The end of a dynamic range as it is drawn.
+struct RangeEnd {
+    band: usize,
+    position: Pos2,
+    is_hovered: bool,
+}
+
+/// The end of the frequencies that a band reacts to, as it is drawn.
+struct TriggerEnd {
+    band: usize,
+    x: f32,
+    text: Option<String>,
+}
+
 impl Graph {
     /// The band panel may cover the area `panel`. Returns what the user wants to
     /// hear on its own.
@@ -117,7 +159,7 @@ impl Graph {
         set: &mut Setter,
         scale: Scale,
         panel: Rect,
-        spectra: &Spectra,
+        live: &Live,
     ) -> Option<Listen> {
         self.selected.refresh(params);
 
@@ -127,7 +169,8 @@ impl Graph {
             ui.scope_id().with("graph"),
             Sense::click_and_drag(),
         );
-        if background.clicked() {
+        // A click that closes a menu shouldn't take the band panel away as well.
+        if background.clicked() && !Popup::is_any_open(ui.ctx()) {
             self.selected.set([]);
         }
         if background.double_clicked()
@@ -156,6 +199,9 @@ impl Graph {
         let mut hovered = None;
         let mut order = self.selected.drawing_order();
         order.retain(|index| params.bands[*index].used.value());
+        // These lie below the handles, but above the background.
+        let trigger = self.trigger_ends(ui, params, set, &scale);
+        let range_ends = self.range_ends(ui, &order, params, set, &scale);
         for &index in &order {
             let handle = scale.handle(&params.bands[index]);
             let size = if self.reached == Some(index) && !self.selected.is_empty() {
@@ -175,7 +221,8 @@ impl Graph {
             }
             self.handle_input(ui, index, params, set, &scale, &response);
         }
-        let is_over_background = background.hovered();
+        let held_range_end = range_ends.iter().find(|end| end.is_hovered);
+        let is_over_background = background.hovered() || held_range_end.is_some();
         let listening = self.listening(ui, params, &scale, hovered, is_over_background);
         self.scroll(ui, params, set, hovered, is_over_background, listening);
         let listen = listening.map(|listening| match listening {
@@ -183,28 +230,38 @@ impl Graph {
                 let filter = params.bands[index].target();
                 Listen {
                     range: filter.range().stretched(filter.frequency, LISTEN_STRETCH),
-                    band: Some(index),
+                    source: Source::Band(index),
                 }
             }
             Listening::Around(center) => Listen {
                 range: FrequencyRange::around(center, self.listen_octaves),
-                band: None,
+                source: Source::Input,
             },
         });
+        let listen = listen.or(self.heard_trigger.take());
 
         let bands: Vec<DrawnBand> = order
             .iter()
-            .map(|&index| DrawnBand::new(index, &params.bands[index], &scale))
+            .map(|&index| DrawnBand::new(index, &params.bands[index], &scale, live.shifts[index]))
             .collect();
         let painter = &ui.painter_at(scale.area);
         draw::background(painter, &scale);
-        draw::spectra(painter, &scale, spectra);
-        draw::bands(painter, &scale, &bands, &self.selected, hovered);
+        draw::spectra(painter, &scale, live);
+        for end in trigger {
+            draw::trigger_end(painter, &scale, end.x, end.band, end.text);
+        }
+        for end in &range_ends {
+            draw::range_end(painter, end.position, end.band, end.is_hovered);
+        }
+        let is_linear = params.linear_length().is_some();
+        let selected = &self.selected;
+        draw::bands(painter, &scale, &bands, selected, hovered, is_linear);
         if let Some(area) = selection_box {
             draw::selection_box(painter, area);
         }
-        if let Some(index) = self.dragged().or(hovered) {
-            draw::values(painter, &scale, &params.bands[index]);
+        let explained = self.dragged().or(hovered);
+        if let Some(index) = explained.or(held_range_end.map(|end| end.band)) {
+            draw::values(painter, &scale, &params.bands[index], is_linear);
         }
         if params.bypass.value() {
             draw::bypassed(painter, scale.area);
@@ -220,7 +277,10 @@ impl Graph {
 
     /// Whether the user is busy with something that the band panel may cover.
     pub fn needs_space(&self) -> bool {
-        self.drag.is_some() || self.box_start.is_some() || self.reached.is_some()
+        self.drag.is_some()
+            || self.trigger_drag.is_some()
+            || self.box_start.is_some()
+            || self.reached.is_some()
     }
 
     /// The handle behind the band panel that the user wants to reach.
@@ -281,8 +341,8 @@ impl Graph {
     }
 
     /// The mouse wheel changes the Q of the band under the mouse, or of the
-    /// selected bands from anywhere on the graph. With Shift, it changes how much
-    /// to listen to.
+    /// selected bands from anywhere on the graph. With Ctrl, it changes the dynamic
+    /// range instead, and with Shift how much to listen to.
     fn scroll(
         &mut self,
         ui: &Ui,
@@ -302,8 +362,126 @@ impl Graph {
             None if !is_over_background || shift_held(ui) => Vec::new(),
             _ => self.selected.bands(params),
         };
-        bands.retain(|band| band.filter_shape().uses_q());
-        wheel(ui, set, &each(&bands, |band| &band.q), Quantity::Q);
+        if ctrl_held(ui) {
+            bands.retain(|band| band.filter_shape().uses_gain());
+            let ranges = each(&bands, |band| &band.dynamics.range);
+            wheel(ui, set, &ranges, Quantity::Gain);
+        } else {
+            bands.retain(|band| band.filter_shape().uses_q());
+            wheel(ui, set, &each(&bands, |band| &band.q), Quantity::Q);
+        }
+    }
+
+    /// Lets the user drag the frequencies that the selected bands react to, if
+    /// those aren't the bands' own.
+    fn trigger_ends(
+        &mut self,
+        ui: &Ui,
+        params: &EqParams,
+        set: &mut Setter,
+        scale: &Scale,
+    ) -> Vec<TriggerEnd> {
+        let mut bands = self.selected.dynamic(params);
+        bands.retain(|band| band.dynamics.custom_range.value());
+        let Some(main) = bands.first() else {
+            self.trigger_drag = None;
+            return Vec::new();
+        };
+        let main = index_of(main, params);
+        let mut end = |is_second: bool| {
+            let ends = each(&bands, |band| {
+                if is_second {
+                    &band.dynamics.trigger_high
+                } else {
+                    &band.dynamics.trigger_low
+                }
+            });
+            let x = scale.x(ends[0].value());
+            let area = Rect::from_x_y_ranges(x - 5.0..=x + 5.0, scale.area.y_range());
+            let id = ui.scope_id().with(("trigger", is_second));
+            let response = ui
+                .interact(area, id, Sense::click_and_drag())
+                .on_hover_cursor(CursorIcon::ResizeHorizontal);
+            if response.drag_started_by(PointerButton::Primary) {
+                ends.iter().for_each(|end| set.begin(*end));
+                let slide = Slide::new(&ends);
+                self.trigger_drag = Some(TriggerDrag {
+                    is_second,
+                    x,
+                    slide,
+                });
+            }
+            let mut is_dragged = false;
+            if let Some(drag) = self.trigger_drag.as_mut()
+                && drag.is_second == is_second
+            {
+                is_dragged = true;
+                if response.drag_delta().x != 0.0 {
+                    drag.x += response.drag_delta().x * speed(ui);
+                    let frequency = scale.frequency(drag.x);
+                    let frequency = frequency.clamp(MIN_FREQUENCY, MAX_FREQUENCY);
+                    drag.slide
+                        .move_to(frequency, set, &ends, Quantity::Frequency);
+                }
+                if !response.dragged() {
+                    ends.iter().for_each(|end| set.end(*end));
+                    self.trigger_drag = None;
+                }
+            }
+            let is_shown = is_dragged || response.hovered();
+            TriggerEnd {
+                band: main,
+                x: scale.x(ends[0].value()),
+                text: is_shown.then(|| {
+                    format!(
+                        "Reacts {} {}",
+                        if is_second { "up to" } else { "from" },
+                        ends[0]
+                    )
+                }),
+            }
+        };
+        vec![end(false), end(true)]
+    }
+
+    /// Lets the user drag the dynamic range of the selected bands.
+    fn range_ends(
+        &mut self,
+        ui: &Ui,
+        order: &[usize],
+        params: &EqParams,
+        set: &mut Setter,
+        scale: &Scale,
+    ) -> Vec<RangeEnd> {
+        let mut ends = Vec::new();
+        for &band in order {
+            let settings = &params.bands[band];
+            let is_dragged = |drag: &Drag| drag.held == Held::RangeEnd && drag.main == band;
+            let is_dragged = self.drag.as_ref().is_some_and(is_dragged);
+            if !is_dragged && !(self.selected.contains(band) && settings.is_dynamic()) {
+                continue;
+            }
+            let position = scale.in_sight(scale.range_end(settings));
+            let response = ui
+                .interact(
+                    Rect::from_center_size(position, Vec2::splat(16.0)),
+                    Id::unique(("range end", band)),
+                    Sense::click_and_drag(),
+                )
+                .on_hover_cursor(CursorIcon::ResizeVertical);
+            self.drag(ui, (band, Held::RangeEnd), params, set, scale, &response);
+            if response.double_clicked() {
+                for band in self.selected.dynamic(params) {
+                    set.set(&band.dynamics.range, 0.0);
+                }
+            }
+            ends.push(RangeEnd {
+                band,
+                position: scale.in_sight(scale.range_end(settings)),
+                is_hovered: response.hovered() || is_dragged,
+            });
+        }
+        ends
     }
 
     /// What is under the mouse while Shift is held.
@@ -378,31 +556,55 @@ impl Graph {
         if response.double_clicked() {
             set.set(&band.on, !band.on.value());
         }
+        self.drag(ui, (index, Held::Handle), params, set, scale, response);
+        if response.secondary_clicked() {
+            self.selected.take_hold(index);
+        }
+        response.context_menu(|ui| self.selected.menu(ui, params, set));
+    }
 
+    /// Moves the selected bands, or the ends of their dynamic range.
+    fn drag(
+        &mut self,
+        ui: &Ui,
+        (index, held): (usize, Held),
+        params: &EqParams,
+        set: &mut Setter,
+        scale: &Scale,
+        response: &Response,
+    ) {
         if response.drag_started_by(PointerButton::Primary) {
             self.selected.take_hold(index);
-            let bands = self.selected.iter().map(|index| {
+            let bands = self.selected.iter().filter_map(|index| {
                 let band = &params.bands[index];
-                Dragged {
+                let has_gain = band.filter_shape().uses_gain();
+                let start = match held {
+                    Held::Handle => scale.position(band),
+                    Held::RangeEnd if band.is_dynamic() => scale.range_end(band),
+                    Held::RangeEnd => return None,
+                };
+                Some(Dragged {
                     index,
-                    start: scale.position(band),
-                    has_gain: band.filter_shape().uses_gain(),
-                }
+                    start,
+                    has_gain,
+                })
             });
             let drag = Drag {
                 main: index,
+                held,
                 bands: bands.collect(),
                 distance: Vec2::ZERO,
-                axis: if ctrl_held(ui) {
-                    Axis::First
-                } else {
-                    Axis::Both
+                axis: match held {
+                    Held::RangeEnd => Axis::Vertical,
+                    Held::Handle if ctrl_held(ui) => Axis::First,
+                    Held::Handle => Axis::Both,
                 },
             };
             drag.for_each_param(params, |param| set.begin(param));
             self.drag = Some(drag);
         }
-        if let Some(drag) = self.drag.as_mut().filter(|drag| drag.main == index) {
+        let is_this = |drag: &&mut Drag| drag.main == index && drag.held == held;
+        if let Some(drag) = self.drag.as_mut().filter(is_this) {
             if drag.axis == Axis::First
                 && let Some(moved) = response.total_drag_delta()
                 && moved.length() >= AXIS_DISTANCE
@@ -421,15 +623,12 @@ impl Graph {
             if response.drag_stopped() {
                 drag.for_each_param(params, |param| set.end(param));
                 self.drag = None;
-                // The user may want to correct it right away.
-                self.reached = Some(index);
+                if held == Held::Handle {
+                    // The user may want to correct it right away.
+                    self.reached = Some(index);
+                }
             }
         }
-
-        if response.secondary_clicked() {
-            self.selected.take_hold(index);
-        }
-        response.context_menu(|ui| self.selected.menu(ui, params, set));
     }
 }
 
@@ -446,8 +645,12 @@ impl Drag {
                 );
             }
             if self.moves_gain(dragged) {
-                let gain = scale.gain_db(position.y);
-                set.change(&band.gain, gain.clamp(-MAX_GAIN, MAX_GAIN));
+                let gain = scale.gain_db(position.y).clamp(-MAX_GAIN, MAX_GAIN);
+                let value = match self.held {
+                    Held::Handle => gain,
+                    Held::RangeEnd => (gain - band.gain.value()).clamp(-MAX_GAIN, MAX_GAIN),
+                };
+                set.change(self.height(band), value);
             }
         }
     }
@@ -460,8 +663,16 @@ impl Drag {
                 action(&band.frequency);
             }
             if self.moves_gain(dragged) {
-                action(&band.gain);
+                action(self.height(band));
             }
+        }
+    }
+
+    /// What moving up and down changes.
+    fn height<'a>(&self, band: &'a BandParams) -> &'a FloatParam {
+        match self.held {
+            Held::Handle => &band.gain,
+            Held::RangeEnd => &band.dynamics.range,
         }
     }
 

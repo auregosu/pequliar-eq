@@ -9,3 +9,4 @@ publish.workspace = true
 # Keep this crate free of plugin and interface dependencies, so the audio code
 # can be tested without a DAW and reused with any plugin format.
 [dependencies]
+realfft = "3"

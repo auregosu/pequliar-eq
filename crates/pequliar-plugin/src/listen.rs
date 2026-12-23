@@ -2,14 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Lets the user hear only one part of the spectrum, either of the original sound
-//! or of what a single band makes of it.
+//! or of what a single band makes of it, or the sound that a band reacts to.
 
-use pequliar_dsp::{FrequencyRange, Placement};
+use pequliar_dsp::{BandSettings, FrequencyRange, Placement, Slope};
 
-use crate::{
-    ramp::Ramp,
-    runner::{BandSettings, Runner},
-};
+use crate::{ramp::Ramp, runner::Runner};
 
 /// How long starting and stopping takes, in seconds.
 const FADE_TIME: f64 = 0.02;
@@ -79,7 +76,7 @@ impl Listener {
         current.low *= (wanted.low / current.low).powf(share);
         current.high *= (wanted.high / current.high).powf(share);
 
-        let filter = current.filter(sample_rate);
+        let filter = current.filter(sample_rate, Slope::Db96);
         self.mask.follow(
             filter.map(|filter| (filter, Placement::Stereo)),
             sample_rate,

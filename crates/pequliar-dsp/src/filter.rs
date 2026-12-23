@@ -5,7 +5,7 @@ use std::f64::consts::TAU;
 
 use crate::{
     analog::{self, Section},
-    biquad::Coefficients,
+    biquad::{Coefficients, half_sine},
     matched,
 };
 
@@ -211,10 +211,19 @@ impl Cascade {
     }
 
     fn squared_gain_at(&self, sample_rate: f64, frequency: f64) -> f64 {
-        self.sections()
+        self.squared_gain(half_sine(frequency / sample_rate))
+    }
+
+    /// The square of the gain, for the frequency with this [`half_sine`].
+    #[inline]
+    pub(crate) fn squared_gain(&self, half_sine: f64) -> f64 {
+        // Dividing is slow, so do it only once.
+        let (above, below) = self
+            .sections()
             .iter()
-            .map(|section| section.squared_gain_at(sample_rate, frequency))
-            .product()
+            .map(|section| section.squared_gain(half_sine))
+            .fold((1.0, 1.0), |all, one| (all.0 * one.0, all.1 * one.1));
+        above / below
     }
 
     fn push(&mut self, section: Coefficients) {

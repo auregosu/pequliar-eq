@@ -12,7 +12,7 @@ use egui::{
 use pequliar_dsp::{Cascade, FrequencyRange, Placement, Shape as FilterShape};
 
 use super::{
-    graph::Spectra,
+    graph::Live,
     scale::{HANDLE_RADIUS, LOWEST, STEP, Scale},
     selection::Selection,
     spectrum::Spectrum,
@@ -29,19 +29,45 @@ pub struct DrawnBand {
     /// An all-pass only changes the phase, so its gain says nothing.
     is_all_pass: bool,
     handle: Pos2,
+    /// The filter without its dynamics.
     cascade: Cascade,
+    /// The filter as it is now.
+    moved: Option<Cascade>,
+    dynamics: Option<DrawnDynamics>,
+}
+
+struct DrawnDynamics {
+    /// The filter at the end of the dynamic range.
+    end: Cascade,
+    is_on: bool,
 }
 
 impl DrawnBand {
-    pub fn new(index: usize, band: &BandParams, scale: &Scale) -> Self {
+    /// `shift` is how far the dynamics have moved the gain now.
+    pub fn new(index: usize, band: &BandParams, scale: &Scale, shift: f32) -> Self {
+        let with_shift = |shift: f32| {
+            let mut filter = band.target();
+            filter.gain_db += f64::from(shift);
+            filter.design(scale.sample_rate)
+        };
         Self {
             index,
             placement: band.placement.value().into(),
             is_on: band.on.value(),
             is_all_pass: band.filter_shape() == FilterShape::AllPass,
             handle: scale.handle(band),
-            cascade: band.target().design(scale.sample_rate),
+            cascade: with_shift(0.0),
+            moved: (shift != 0.0).then(|| with_shift(shift)),
+            dynamics: band.is_dynamic().then(|| DrawnDynamics {
+                end: with_shift(band.dynamic_range()),
+                is_on: band.dynamics.on.value(),
+            }),
         }
+    }
+
+    /// The filter as it is now.
+    fn now(&self) -> &Cascade {
+        self.moved.as_ref().unwrap_or(&self.cascade)
     }
 }
 
@@ -108,7 +134,9 @@ fn grid(painter: &Painter, scale: &Scale) {
     }
 
     let step = scale.gain_range / 3.0;
-    for line in -2..=2 {
+    // The frequencies need some space at the bottom.
+    let lowest = scale.gain_db(area.bottom() - 24.0) / step;
+    for line in lowest.ceil() as i32..=2 {
         let gain = step * line as f32;
         let text = if line == 0 {
             "0".to_owned()
@@ -132,13 +160,13 @@ fn grid(painter: &Painter, scale: &Scale) {
     }
 }
 
-pub fn spectra(painter: &Painter, scale: &Scale, spectra: &Spectra) {
+pub fn spectra(painter: &Painter, scale: &Scale, live: &Live) {
     // The second one matters most, so it stands out more.
     let fills = [0.12, 0.22];
-    for (index, spectrum) in spectra.spectra.iter().enumerate() {
-        if spectra.shown[index] {
+    for (index, spectrum) in live.spectra.iter().enumerate() {
+        if live.shown[index] {
             let color = (theme::SPECTRA[index], fills[index]);
-            draw_spectrum(painter, scale, spectrum, spectra.settings, color);
+            draw_spectrum(painter, scale, spectrum, live.settings, color);
         }
     }
 }
@@ -176,19 +204,20 @@ pub fn bands(
     bands: &[DrawnBand],
     selected: &Selection,
     hovered: Option<usize>,
+    is_linear: bool,
 ) {
-    let curve = |bands: &[&DrawnBand]| -> Vec<Pos2> {
+    let curve = |filters: &[&Cascade]| -> Vec<Pos2> {
         scale
             .columns()
             .map(|x| {
                 let frequency = f64::from(scale.frequency(x));
-                let gain: f64 = bands
+                let gain: f64 = filters
                     .iter()
-                    .map(|band| band.cascade.gain_db_at(scale.sample_rate, frequency))
+                    .map(|filter| filter.gain_db_at(scale.sample_rate, frequency))
                     .sum();
                 // Far outside the graph, exact values only cause trouble.
-                let limit = f64::from(scale.gain_range) * 1.5;
-                pos2(x, scale.y(gain.clamp(-limit, limit) as f32))
+                let visible = scale.area.y_range().expand(100.0);
+                pos2(x, visible.clamp(scale.y(gain as f32)))
             })
             .collect()
     };
@@ -200,8 +229,16 @@ pub fn bands(
         .partition(|band| band.is_all_pass);
     for band in others {
         let color = theme::band_color(band.index);
-        let points = curve(&[band]);
+        let points = curve(&[&band.cascade]);
         fade_to(painter, &points, scale.y(0.0), color);
+        if let Some(dynamics) = &band.dynamics {
+            let end = curve(&[&dynamics.end]);
+            let strength = if dynamics.is_on { 1.0 } else { 0.4 };
+            let color = color.gamma_multiply(strength);
+            fill_between(painter, &points, &end, color.gamma_multiply(0.2));
+            let stroke = Stroke::new(1.0, color.gamma_multiply(0.7));
+            painter.add(Shape::line(end, stroke));
+        }
         painter.add(Shape::line(
             points,
             Stroke::new(1.0, color.gamma_multiply(0.7)),
@@ -217,10 +254,11 @@ pub fn bands(
         }
     }
     for placement in placements.into_iter().rev() {
-        let heard: Vec<&DrawnBand> = bands
+        let heard: Vec<&Cascade> = bands
             .iter()
             .filter(|band| band.is_on)
             .filter(|band| [Placement::Stereo, placement].contains(&band.placement))
+            .map(DrawnBand::now)
             .collect();
         let points = curve(&heard);
         if placement == Placement::Stereo {
@@ -231,11 +269,46 @@ pub fn bands(
         }
     }
 
-    phases(painter, scale, &all_passes);
+    if !is_linear {
+        phases(painter, scale, &all_passes);
+    }
 
     for band in bands {
         let is_selected = selected.contains(band.index);
         handle(painter, band, is_selected, hovered == Some(band.index));
+    }
+}
+
+/// The part of the end of a dynamic range that the user can drag.
+pub fn range_end(painter: &Painter, position: Pos2, index: usize, is_hovered: bool) {
+    let color = theme::band_color(index);
+    let half = if is_hovered { 7.0 } else { 5.5 };
+    let corners = [
+        vec2(0.0, -half),
+        vec2(half, 0.0),
+        vec2(0.0, half),
+        vec2(-half, 0.0),
+    ];
+    painter.add(Shape::convex_polygon(
+        corners.map(|corner| position + corner).to_vec(),
+        theme::GRAPH,
+        Stroke::new(2.0, color),
+    ));
+}
+
+/// The end of the frequencies that a band reacts to.
+pub fn trigger_end(painter: &Painter, scale: &Scale, x: f32, index: usize, text: Option<String>) {
+    let color = theme::band_color(index);
+    let ends = [pos2(x, scale.area.top()), pos2(x, scale.area.bottom())];
+    let width = if text.is_some() { 2.0 } else { 1.0 };
+    painter.extend(Shape::dashed_line(
+        &ends,
+        Stroke::new(width, color),
+        3.0,
+        3.0,
+    ));
+    if let Some(text) = text {
+        label(painter, scale, x, text);
     }
 }
 
@@ -375,14 +448,20 @@ fn placement_arcs(painter: &Painter, handle: Pos2, placement: Placement, stroke:
 }
 
 /// Shows what the handle under the mouse is set to.
-pub fn values(painter: &Painter, scale: &Scale, band: &BandParams) {
+pub fn values(painter: &Painter, scale: &Scale, band: &BandParams, is_linear: bool) {
     let shape = band.filter_shape();
     let mut text = format!("{}\n{}", band.shape, band.frequency);
     if shape.uses_gain() {
         text += &format!("\n{}", band.gain);
     }
+    if band.is_dynamic() {
+        text += &format!("\nRange {}", band.dynamics.range);
+    }
     if shape.uses_q() {
         text += &format!("\nQ {}", band.q);
+    }
+    if shape == FilterShape::AllPass && is_linear {
+        text += "\nNo effect with linear phase";
     }
     let font = FontId::proportional(12.0);
     let mut text = LayoutJob::simple(text, font, theme::TEXT, f32::INFINITY);
@@ -406,14 +485,16 @@ pub fn values(painter: &Painter, scale: &Scale, band: &BandParams) {
 
 /// Shows how wide the range is that the user listens to, at the top.
 pub fn octaves(painter: &Painter, scale: &Scale, center: f64, octaves: f64) {
-    let text = painter.layout_no_wrap(
-        format!("{octaves:.2} octaves"),
-        FontId::proportional(12.0),
-        theme::TEXT,
-    );
+    let text = format!("{octaves:.2} octaves");
+    label(painter, scale, scale.x(center as f32), text);
+}
+
+/// Text at the top of the graph.
+fn label(painter: &Painter, scale: &Scale, x: f32, text: String) {
+    let text = painter.layout_no_wrap(text, FontId::proportional(12.0), theme::TEXT);
     let size = text.size() + vec2(12.0, 6.0);
     let middles = scale.area.x_range().shrink(size.x / 2.0 + 4.0);
-    let x = middles.clamp(scale.x(center as f32));
+    let x = middles.clamp(x);
     let area = Rect::from_center_size(pos2(x, scale.area.top() + 16.0), size);
     painter.rect_filled(area, 4.0, theme::PANEL);
     painter.galley(area.min + vec2(6.0, 3.0), text, theme::TEXT);
@@ -450,10 +531,11 @@ pub fn bypassed(painter: &Painter, area: Rect) {
     painter.galley(label.min + vec2(24.0, 10.0), text, theme::WARNING);
 }
 
-/// The box for the settings of a band. Its top edge rises by `bump` in the middle.
-pub fn panel(painter: &Painter, area: Rect, bump: f32) {
+/// The box for the settings of a band. Its top edge rises by `bump` in the middle
+/// of the main part, which is as wide as `main_width`.
+pub fn panel(painter: &Painter, area: Rect, main_width: f32, bump: f32) {
     const RADIUS: f32 = 12.0;
-    /// How wide the bump is, compared to the box.
+    /// How wide the bump is, compared to the main part.
     const BUMP_WIDTH: f32 = 0.55;
 
     // From left to right, how far the edge is from the left side and how much the
@@ -463,12 +545,12 @@ pub fn panel(painter: &Painter, area: Rect, bump: f32) {
         (RADIUS * (1.0 - angle.cos()), RADIUS * (1.0 - angle.sin()))
     });
     let between = area.width() - 2.0 * RADIUS;
-    let straight = (1..100).map(|step| (RADIUS + between * step as f32 / 100.0, 0.0));
+    let straight = (1..150).map(|step| (RADIUS + between * step as f32 / 150.0, 0.0));
     let mirrored = corner.clone().rev().map(|(x, y)| (area.width() - x, y));
     let edge: Vec<(f32, f32)> = corner.chain(straight).chain(mirrored).collect();
 
     let raised = |x: f32| {
-        let from_middle = (x / area.width() - 0.5) / (BUMP_WIDTH / 2.0);
+        let from_middle = (x / main_width - 0.5) / (BUMP_WIDTH / 2.0);
         bump * (1.0 + (PI * from_middle.clamp(-1.0, 1.0)).cos()) / 2.0
     };
     let top = edge
@@ -511,12 +593,28 @@ fn fade_to(painter: &Painter, points: &[Pos2], y: f32, color: Color32) {
 /// Fills the space between a curve and a horizontal line. The color depends on
 /// the height.
 fn fill(painter: &Painter, points: &[Pos2], y: f32, color: impl Fn(f32) -> Color32) {
+    let line = points.iter().map(|point| pos2(point.x, y));
+    fill_columns(painter, points.iter().copied().zip(line), color);
+}
+
+fn fill_between(painter: &Painter, one: &[Pos2], other: &[Pos2], color: Color32) {
+    let columns = one.iter().copied().zip(other.iter().copied());
+    fill_columns(painter, columns, |_| color);
+}
+
+/// Fills the space between two curves, given as the points above each other.
+fn fill_columns(
+    painter: &Painter,
+    columns: impl ExactSizeIterator<Item = (Pos2, Pos2)>,
+    color: impl Fn(f32) -> Color32,
+) {
+    let count = columns.len() as u32;
     let mut mesh = Mesh::default();
-    for point in points {
-        mesh.colored_vertex(*point, color(point.y));
-        mesh.colored_vertex(pos2(point.x, y), color(y));
+    for (one, other) in columns {
+        mesh.colored_vertex(one, color(one.y));
+        mesh.colored_vertex(other, color(other.y));
     }
-    for column in 1..points.len() as u32 {
+    for column in 1..count {
         let right = column * 2;
         mesh.add_triangle(right - 2, right - 1, right);
         mesh.add_triangle(right - 1, right, right + 1);

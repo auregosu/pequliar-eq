@@ -3,8 +3,11 @@
 
 use crate::{
     biquad::Biquad,
-    filter::{Cascade, MAX_SECTIONS},
+    filter::{Cascade, FilterSettings, MAX_SECTIONS},
 };
+
+/// Everything that decides what a band does to the sound.
+pub type BandSettings = (FilterSettings, Placement);
 
 /// How long a switch between two filters takes, in seconds.
 const FADE_TIME: f64 = 0.01;
@@ -20,6 +23,20 @@ pub enum Placement {
     Mid,
     /// What differs between the channels.
     Side,
+}
+
+impl Placement {
+    /// Only this part of a left and right sample. The second number is zero for
+    /// parts with a single channel.
+    pub(crate) fn part_of(self, [left, right]: [f64; 2]) -> [f64; 2] {
+        match self {
+            Self::Stereo => [left, right],
+            Self::Left => [left, 0.0],
+            Self::Right => [right, 0.0],
+            Self::Mid => [(left + right) / 2.0, 0.0],
+            Self::Side => [(left - right) / 2.0, 0.0],
+        }
+    }
 }
 
 /// One EQ band, running on stereo audio.
