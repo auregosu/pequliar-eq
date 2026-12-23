@@ -1,0 +1,380 @@
+// Copyright (C) 2026 Aureliusz Litwin
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Draws the graph. Nothing here reacts to the mouse.
+
+use egui::{
+    Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
+};
+use pequliar_dsp::{Cascade, FrequencyRange, Placement};
+
+use super::{
+    graph::Spectra,
+    scale::{HANDLE_RADIUS, LOWEST, STEP, Scale},
+    selection::Selection,
+    spectrum::Spectrum,
+    state::AnalyzerSettings,
+    theme,
+};
+use crate::params::BandParams;
+
+/// A band as it is drawn.
+pub struct DrawnBand {
+    index: usize,
+    placement: Placement,
+    is_on: bool,
+    handle: Pos2,
+    cascade: Cascade,
+}
+
+impl DrawnBand {
+    pub fn new(index: usize, band: &BandParams, scale: &Scale) -> Self {
+        Self {
+            index,
+            placement: band.placement.value().into(),
+            is_on: band.on.value(),
+            handle: scale.handle(band),
+            cascade: band.target().design(scale.sample_rate),
+        }
+    }
+}
+
+pub fn background(painter: &Painter, scale: &Scale) {
+    painter.rect_filled(scale.area, 6.0, theme::GRAPH);
+    silent_part(painter, scale);
+    grid(painter, scale);
+}
+
+/// Darkens the frequencies that the sample rate of the audio leaves out.
+fn silent_part(painter: &Painter, scale: &Scale) {
+    let highest = scale.highest_audible();
+    let left = scale.x(highest);
+    let mut area = scale.area;
+    if left >= area.right() - 1.0 {
+        return;
+    }
+    area.set_left(left);
+    painter.rect_filled(area, 0.0, theme::BACKGROUND);
+    painter.vline(left, area.y_range(), Stroke::new(1.0, theme::GRID_CENTER));
+    if area.width() > 60.0 {
+        let mut text = format!("No sound above {} kHz", highest / 1_000.0);
+        if area.width() > 100.0 {
+            text += &format!(
+                " while the audio runs at {} kHz",
+                scale.sample_rate / 1_000.0
+            );
+        }
+        let font = FontId::proportional(11.0);
+        let text = painter.layout(text, font, theme::DIM, area.width() - 12.0);
+        painter.galley(area.min + vec2(6.0, 10.0), text, theme::DIM);
+    }
+}
+
+fn grid(painter: &Painter, scale: &Scale) {
+    let area = scale.area;
+    let label = |position: Pos2, align: Align2, text: String, size: f32| {
+        painter.text(
+            position,
+            align,
+            text,
+            FontId::proportional(size),
+            theme::DIM,
+        );
+    };
+
+    for decade in [10.0, 100.0, 1_000.0, 10_000.0, 100_000.0] {
+        for step in 1..10 {
+            let frequency = decade * step as f32;
+            if frequency > scale.highest {
+                break;
+            }
+            let x = scale.x(frequency);
+            painter.vline(x, area.y_range(), Stroke::new(1.0, theme::GRID));
+            if matches!(step, 1 | 2 | 5) && frequency >= 20.0 {
+                let text = if frequency >= 1_000.0 {
+                    format!("{}k", frequency / 1_000.0)
+                } else {
+                    format!("{frequency}")
+                };
+                label(
+                    pos2(x, area.bottom() - 3.0),
+                    Align2::CENTER_BOTTOM,
+                    text,
+                    12.5,
+                );
+            }
+        }
+    }
+
+    let step = scale.gain_range / 3.0;
+    for line in -2..=2 {
+        let gain = step * line as f32;
+        let text = if line == 0 {
+            "0".to_owned()
+        } else {
+            format!("{gain:+}")
+        };
+        let y = scale.y(gain);
+        let color = if line == 0 {
+            theme::GRID_CENTER
+        } else {
+            theme::GRID
+        };
+        painter.hline(area.x_range(), y, Stroke::new(1.0, color));
+        label(
+            pos2(area.right() - 4.0, y - 1.0),
+            Align2::RIGHT_BOTTOM,
+            text,
+            10.0,
+        );
+    }
+}
+
+pub fn spectra(painter: &Painter, scale: &Scale, spectra: &Spectra) {
+    // The second one matters most, so it stands out more.
+    let fills = [0.12, 0.22];
+    for (index, spectrum) in spectra.spectra.iter().enumerate() {
+        if spectra.shown[index] {
+            let color = (theme::SPECTRA[index], fills[index]);
+            draw_spectrum(painter, scale, spectrum, spectra.settings, color);
+        }
+    }
+}
+
+fn draw_spectrum(
+    painter: &Painter,
+    scale: &Scale,
+    spectrum: &Spectrum,
+    settings: &AnalyzerSettings,
+    (color, fill): (Color32, f32),
+) {
+    let area = scale.area;
+    let sample_rate = scale.sample_rate as f32;
+    let points: Vec<Pos2> = scale
+        .columns()
+        .map(|x| {
+            let from = scale.frequency(x - STEP / 2.0);
+            let to = scale.frequency(x + STEP / 2.0);
+            let level = spectrum.level_between(from / sample_rate, to / sample_rate);
+            let tilted = level + settings.tilt * (scale.frequency(x) / 1_000.0).log2();
+            let share = (-tilted / settings.range).clamp(0.0, 1.05);
+            pos2(x, area.top() + share * area.height())
+        })
+        .collect();
+    fill_to(painter, &points, area.bottom(), color.gamma_multiply(fill));
+    painter.add(Shape::line(
+        points,
+        Stroke::new(1.0, color.gamma_multiply(0.9)),
+    ));
+}
+
+pub fn bands(
+    painter: &Painter,
+    scale: &Scale,
+    bands: &[DrawnBand],
+    selected: &Selection,
+    hovered: Option<usize>,
+) {
+    let curve = |bands: &[&DrawnBand]| -> Vec<Pos2> {
+        scale
+            .columns()
+            .map(|x| {
+                let frequency = f64::from(scale.frequency(x));
+                let gain: f64 = bands
+                    .iter()
+                    .map(|band| band.cascade.gain_db_at(scale.sample_rate, frequency))
+                    .sum();
+                // Far outside the graph, exact values only cause trouble.
+                let limit = f64::from(scale.gain_range) * 1.5;
+                pos2(x, scale.y(gain.clamp(-limit, limit) as f32))
+            })
+            .collect()
+    };
+
+    for band in bands {
+        if selected.contains(band.index) || hovered == Some(band.index) {
+            let color = theme::band_color(band.index);
+            let points = curve(&[band]);
+            fill_to(painter, &points, scale.y(0.0), color.gamma_multiply(0.18));
+            painter.add(Shape::line(
+                points,
+                Stroke::new(1.0, color.gamma_multiply(0.7)),
+            ));
+        }
+    }
+
+    // What each part of the stereo signal goes through. Usually that is the
+    // same everywhere, which takes only one line.
+    let mut placements = vec![Placement::Stereo];
+    for band in bands.iter().filter(|band| band.is_on) {
+        if !placements.contains(&band.placement) {
+            placements.push(band.placement);
+        }
+    }
+    for placement in placements.into_iter().rev() {
+        let heard: Vec<&DrawnBand> = bands
+            .iter()
+            .filter(|band| band.is_on)
+            .filter(|band| [Placement::Stereo, placement].contains(&band.placement))
+            .collect();
+        let points = curve(&heard);
+        if placement == Placement::Stereo {
+            painter.add(Shape::line(points, Stroke::new(2.0, theme::CURVE)));
+        } else {
+            let stroke = Stroke::new(1.5, theme::CURVE.gamma_multiply(0.75));
+            painter.extend(Shape::dashed_line(&points, stroke, 7.0, 4.0));
+        }
+    }
+
+    for band in bands {
+        let is_selected = selected.contains(band.index);
+        handle(painter, band, is_selected, hovered == Some(band.index));
+    }
+}
+
+fn handle(painter: &Painter, band: &DrawnBand, is_selected: bool, is_hovered: bool) {
+    let color = theme::band_color(band.index);
+    let radius = HANDLE_RADIUS + if is_hovered { 1.5 } else { 0.0 };
+    if is_selected {
+        painter.circle_stroke(band.handle, radius + 3.0, Stroke::new(1.5, theme::TEXT));
+    }
+    let (fill, border, text_color) = if band.is_on {
+        (color, color, theme::GRAPH)
+    } else {
+        (theme::GRAPH, color.gamma_multiply(0.6), theme::DIM)
+    };
+    painter.circle_filled(band.handle, radius, fill);
+    if !band.is_on {
+        painter.circle_stroke(band.handle, radius, Stroke::new(1.5, border));
+    }
+    let arc = Stroke::new(2.0, border);
+    placement_arcs(painter, band.handle, band.placement, arc);
+    // Name the placement on the handle, since a dashed line can't.
+    let text = match band.placement {
+        Placement::Stereo => (band.index + 1).to_string(),
+        Placement::Left => "L".to_owned(),
+        Placement::Right => "R".to_owned(),
+        Placement::Mid => "M".to_owned(),
+        Placement::Side => "S".to_owned(),
+    };
+    painter.text(
+        band.handle,
+        Align2::CENTER_CENTER,
+        text,
+        FontId::proportional(10.0),
+        text_color,
+    );
+}
+
+/// Shows which part of the stereo signal a band changes, with an arc on each
+/// side of the handle that stands for it.
+fn placement_arcs(painter: &Painter, handle: Pos2, placement: Placement, stroke: Stroke) {
+    const RADIUS: f32 = HANDLE_RADIUS + 11.0;
+    /// Half the length of an arc, as an angle.
+    const REACH: f32 = 0.7;
+
+    let sides: &[Vec2] = match placement {
+        Placement::Stereo => &[],
+        Placement::Left => &[Vec2::LEFT],
+        Placement::Right => &[Vec2::RIGHT],
+        Placement::Mid => &[Vec2::UP, Vec2::DOWN],
+        Placement::Side => &[Vec2::LEFT, Vec2::RIGHT],
+    };
+    for side in sides {
+        let points = (-8..=8)
+            .map(|step| {
+                let angle = side.angle() + REACH * step as f32 / 8.0;
+                handle + RADIUS * Vec2::angled(angle)
+            })
+            .collect();
+        painter.add(Shape::line(points, stroke));
+    }
+}
+
+/// Shows what the handle under the mouse is set to.
+pub fn values(painter: &Painter, scale: &Scale, band: &BandParams) {
+    let shape = band.filter_shape();
+    let mut text = format!("{}   {}", band.shape, band.frequency);
+    if shape.uses_gain() {
+        text += &format!("   {}", band.gain);
+    }
+    if shape.uses_q() {
+        text += &format!("   Q {}", band.q);
+    }
+    let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), theme::TEXT);
+
+    let handle = scale.handle(band);
+    let size = galley.size() + vec2(16.0, 10.0);
+    let above = handle.y - scale.area.top() > size.y + 24.0;
+    let y = if above {
+        handle.y - 18.0 - size.y
+    } else {
+        handle.y + 18.0
+    };
+    let x =
+        (handle.x - size.x / 2.0).clamp(scale.area.left() + 4.0, scale.area.right() - size.x - 4.0);
+    let area = Rect::from_min_size(pos2(x, y), size);
+    painter.rect_filled(area, 4.0, theme::PANEL);
+    painter.galley(area.min + vec2(8.0, 5.0), galley, theme::TEXT);
+}
+
+/// Shows how wide the range is that the user listens to, at the top.
+pub fn octaves(painter: &Painter, scale: &Scale, center: f64, octaves: f64) {
+    let text = painter.layout_no_wrap(
+        format!("{octaves:.2} octaves"),
+        FontId::proportional(12.0),
+        theme::TEXT,
+    );
+    let size = text.size() + vec2(12.0, 6.0);
+    let middles = scale.area.x_range().shrink(size.x / 2.0 + 4.0);
+    let x = middles.clamp(scale.x(center as f32));
+    let area = Rect::from_center_size(pos2(x, scale.area.top() + 16.0), size);
+    painter.rect_filled(area, 4.0, theme::PANEL);
+    painter.galley(area.min + vec2(6.0, 3.0), text, theme::TEXT);
+}
+
+/// Marks the ends of the range that the user listens to.
+pub fn range(painter: &Painter, scale: &Scale, range: FrequencyRange) {
+    // A range without an end reaches the edge of the graph.
+    let visible = scale.area.x_range().shrink(1.0);
+    for frequency in [range.low, range.high] {
+        let x = scale.x((frequency as f32).clamp(LOWEST, scale.highest));
+        let stroke = Stroke::new(1.5, theme::LISTEN);
+        painter.vline(visible.clamp(x), scale.area.y_range(), stroke);
+    }
+}
+
+pub fn selection_box(painter: &Painter, area: Rect) {
+    let fill = theme::TEXT.gamma_multiply(0.08);
+    let border = Stroke::new(1.0, theme::TEXT.gamma_multiply(0.7));
+    painter.rect(area, 0.0, fill, border, StrokeKind::Inside);
+}
+
+/// Makes it impossible to miss that the EQ does nothing.
+pub fn bypassed(painter: &Painter, area: Rect) {
+    painter.rect_filled(area, 6.0, theme::GRAPH.gamma_multiply(0.7));
+    let text = painter.layout_no_wrap(
+        "BYPASSED".to_owned(),
+        FontId::proportional(44.0),
+        theme::WARNING,
+    );
+    let label = Rect::from_center_size(area.center(), text.size() + vec2(48.0, 20.0));
+    let border = Stroke::new(2.0, theme::WARNING);
+    painter.rect(label, 8.0, theme::GRAPH, border, StrokeKind::Inside);
+    painter.galley(label.min + vec2(24.0, 10.0), text, theme::WARNING);
+}
+
+/// Fills the space between a curve and a horizontal line.
+fn fill_to(painter: &Painter, points: &[Pos2], y: f32, color: Color32) {
+    let mut mesh = Mesh::default();
+    for point in points {
+        mesh.colored_vertex(*point, color);
+        mesh.colored_vertex(pos2(point.x, y), color);
+    }
+    for column in 1..points.len() as u32 {
+        let right = column * 2;
+        mesh.add_triangle(right - 2, right - 1, right);
+        mesh.add_triangle(right - 1, right, right + 1);
+    }
+    painter.add(Shape::mesh(mesh));
+}

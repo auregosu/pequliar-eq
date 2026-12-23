@@ -1,0 +1,238 @@
+// Copyright (C) 2026 Aureliusz Litwin
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Do the filters have the right curves?
+//!
+//! The expected curves come from the textbook Butterworth formula, which needs
+//! no poles, zeros or sections. So a mistake in those shows up here.
+
+mod common;
+
+use common::measure_db;
+use pequliar_dsp::{FilterSettings, Shape, Slope};
+
+const SLOPES: [Slope; 7] = [
+    Slope::Db6,
+    Slope::Db12,
+    Slope::Db24,
+    Slope::Db36,
+    Slope::Db48,
+    Slope::Db72,
+    Slope::Db96,
+];
+const SHAPES: [Shape; 10] = [
+    Shape::Bell,
+    Shape::LowShelf,
+    Shape::LowCut,
+    Shape::HighShelf,
+    Shape::HighCut,
+    Shape::Notch,
+    Shape::BandPass,
+    Shape::TiltShelf,
+    Shape::FlatTilt,
+    Shape::AllPass,
+];
+const FREQUENCIES: [f64; 10] = [
+    20.0, 50.0, 200.0, 700.0, 1_000.0, 1_400.0, 3_000.0, 8_000.0, 14_000.0, 20_000.0,
+];
+
+/// The curve of the analog filter, in dB.
+fn analog_db(settings: &FilterSettings, frequency: f64) -> f64 {
+    let ratio = frequency / settings.frequency;
+    let order = (settings.slope.db_per_octave() / 6) as i32;
+    let two_sided_order = (order / 2).max(1);
+    // How far a frequency is from the centre, on either side.
+    let distance = settings.q * (ratio - 1.0 / ratio);
+    let gain = 10f64.powf(settings.gain_db / 20.0);
+
+    let cut = |x: f64, order: i32| 1.0 / (1.0 + x.powi(2 * order));
+    let shelf = |x: f64, order: i32| (x.powi(2 * order) + gain) / (x.powi(2 * order) + 1.0 / gain);
+    let squared = match settings.shape {
+        Shape::Bell => shelf(distance, two_sided_order),
+        Shape::BandPass => cut(distance, two_sided_order),
+        Shape::Notch => 1.0 - cut(distance, two_sided_order),
+        Shape::LowShelf => shelf(ratio, order),
+        Shape::HighShelf => shelf(1.0 / ratio, order),
+        Shape::TiltShelf => shelf(1.0 / ratio, order) / gain,
+        Shape::HighCut => cut(ratio, order),
+        Shape::LowCut => cut(1.0 / ratio, order),
+        Shape::AllPass => 1.0,
+        Shape::FlatTilt => return settings.gain_db * ratio.log10() / 3.0,
+    };
+    10.0 * squared.log10()
+}
+
+#[track_caller]
+fn assert_follows_analog(settings: FilterSettings, sample_rate: f64, tolerance: f64) {
+    // Below this, only "very quiet" matters.
+    let floor = |db: f64| db.max(-60.0);
+    let measured = measure_db(&settings, sample_rate, &FREQUENCIES);
+    for (frequency, measured) in FREQUENCIES.iter().zip(measured) {
+        let expected = analog_db(&settings, *frequency);
+        assert!(
+            (floor(measured) - floor(expected)).abs() < tolerance,
+            "{settings:?} at a sample rate of {sample_rate}:\n\
+             at {frequency} Hz expected {expected:.2} dB, measured {measured:.2} dB"
+        );
+    }
+}
+
+fn settings(shape: Shape, slope: Slope, frequency: f64, gain_db: f64, q: f64) -> FilterSettings {
+    FilterSettings {
+        shape,
+        slope,
+        frequency,
+        gain_db,
+        q,
+    }
+}
+
+#[test]
+fn every_shape_and_slope_follows_the_analog_curve() {
+    for shape in SHAPES.into_iter().filter(|s| *s != Shape::FlatTilt) {
+        for slope in SLOPES {
+            for gain_db in [-12.0, 6.0] {
+                assert_follows_analog(settings(shape, slope, 1_000.0, gain_db, 1.0), 48_000.0, 0.7);
+            }
+        }
+    }
+}
+
+#[test]
+fn bells_keep_their_shape_near_the_top() {
+    for (frequency, gain_db, q) in [
+        (10_000.0, 6.0, 1.0),
+        (15_000.0, 6.0, 1.0),
+        (15_000.0, -12.0, 4.0),
+    ] {
+        for sample_rate in [48_000.0, 96_000.0] {
+            let bell = settings(Shape::Bell, Slope::Db12, frequency, gain_db, q);
+            assert_follows_analog(bell, sample_rate, 0.5);
+        }
+    }
+}
+
+#[test]
+fn width_is_right_for_narrow_and_wide_filters() {
+    for shape in [Shape::Bell, Shape::BandPass, Shape::Notch] {
+        for slope in [Slope::Db12, Slope::Db24, Slope::Db36] {
+            for q in [0.2, 0.7, 10.0] {
+                assert_follows_analog(settings(shape, slope, 1_000.0, 9.0, q), 48_000.0, 0.7);
+            }
+        }
+    }
+}
+
+#[test]
+fn low_frequencies_are_accurate() {
+    for shape in [Shape::Bell, Shape::LowCut, Shape::LowShelf] {
+        assert_follows_analog(
+            settings(shape, Slope::Db12, 30.0, 9.0, 1.0),
+            192_000.0,
+            0.05,
+        );
+    }
+}
+
+#[test]
+fn q_sets_the_level_at_the_corner_of_a_cut() {
+    for slope in &SLOPES[1..] {
+        for q in [0.5, 1.0, 4.0] {
+            let cut = settings(Shape::HighCut, *slope, 1_000.0, 0.0, q);
+            let corner = measure_db(&cut, 48_000.0, &[1_000.0])[0];
+            let expected = 20.0 * (q / 2f64.sqrt()).log10();
+            assert!(
+                (corner - expected).abs() < 0.05,
+                "{slope:?}, Q {q}: expected {expected:.2} dB, measured {corner:.2} dB"
+            );
+        }
+    }
+}
+
+#[test]
+fn flat_tilt_is_a_straight_line_through_the_centre() {
+    let tilt = settings(Shape::FlatTilt, Slope::Db6, 1_000.0, 12.0, 1.0);
+    let measured = measure_db(&tilt, 48_000.0, &FREQUENCIES);
+    for (frequency, measured) in FREQUENCIES.iter().zip(measured) {
+        // The line bends a little towards its two ends.
+        let tolerance = if (50.0..=8_000.0).contains(frequency) {
+            0.5
+        } else {
+            1.0
+        };
+        let expected = analog_db(&tilt, *frequency);
+        assert!(
+            (measured - expected).abs() < tolerance,
+            "at {frequency} Hz expected {expected:.2} dB, measured {measured:.2} dB"
+        );
+    }
+}
+
+#[test]
+fn a_cut_undoes_the_same_boost() {
+    for shape in SHAPES.into_iter().filter(|s| s.uses_gain()) {
+        for slope in SLOPES {
+            for frequency in [100.0, 15_000.0] {
+                let up = settings(shape, slope, frequency, 12.0, 0.8).design(48_000.0);
+                let down = settings(shape, slope, frequency, -12.0, 0.8).design(48_000.0);
+                for at in FREQUENCIES {
+                    let sum = up.gain_db_at(48_000.0, at) + down.gain_db_at(48_000.0, at);
+                    assert!(
+                        sum.abs() < 1e-3,
+                        "{shape:?} {slope:?} {frequency} Hz: {sum} dB left at {at} Hz"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_drawn_curve_is_the_heard_curve() {
+    for shape in SHAPES {
+        let filter = settings(shape, Slope::Db24, 2_000.0, 7.0, 1.3);
+        let drawn = filter.design(48_000.0);
+        for (frequency, heard) in
+            FREQUENCIES
+                .iter()
+                .zip(measure_db(&filter, 48_000.0, &FREQUENCIES))
+        {
+            let drawn = drawn.gain_db_at(48_000.0, *frequency);
+            assert!(
+                (drawn.max(-100.0) - heard.max(-100.0)).abs() < 0.01,
+                "{shape:?} at {frequency} Hz: drawn {drawn:.3} dB, heard {heard:.3} dB"
+            );
+        }
+    }
+}
+
+#[test]
+fn extreme_settings_stay_stable() {
+    for sample_rate in [44_100.0, 96_000.0, 192_000.0] {
+        for shape in SHAPES {
+            for slope in SLOPES {
+                for frequency in [10.0, 300.0, 6_000.0, 20_000.0, 30_000.0] {
+                    for gain_db in [-30.0, -0.001, 0.0, 0.001, 30.0] {
+                        for q in [0.025, 0.4, 0.5, 1.0, 40.0] {
+                            let filter = settings(shape, slope, frequency, gain_db, q);
+                            for c in filter.design(sample_rate).sections() {
+                                let finite =
+                                    [c.b0, c.b1, c.b2, c.a1, c.a2].iter().all(|x| x.is_finite());
+                                assert!(
+                                    finite,
+                                    "{filter:?} at {sample_rate}: not a number in {c:?}"
+                                );
+                                // A biquad's feedback dies away only inside this
+                                // triangle. Outside it, the output blows up.
+                                assert!(
+                                    c.a2.abs() < 1.0 && c.a1.abs() < 1.0 + c.a2,
+                                    "{filter:?} at {sample_rate}: unstable {c:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

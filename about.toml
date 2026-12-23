@@ -1,0 +1,29 @@
+# Settings for cargo-about, which collects the licenses of the libraries that end
+# up in the plugin. It stops at any license that isn't on this list, so only add
+# those that go together with the GPLv3.
+accepted = [
+    "MIT",
+    "ISC",
+    "Zlib",
+    "BSD-1-Clause",
+    "Apache-2.0",
+    "Unicode-3.0",
+    # For the fonts in the window.
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+]
+targets = ["x86_64-unknown-linux-gnu"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+private = { ignore = true }
+
+# Its fonts have licenses of their own, which cargo-about doesn't find by itself.
+# After an update of egui, check these files again and correct the checksums.
+[epaint_default_fonts.clarify]
+license = "(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0"
+files = [
+    { path = "fonts/Hack-Regular.txt", license = "MIT", checksum = "47c0cccbeec7e8614548cc485588b28149e7874188df5f41b36efebcee285c87" },
+    { path = "fonts/emoji-icon-font-mit-license.txt", license = "MIT", checksum = "b9d2c1d909aa149996fd4c91dcb92b2362a04431640c1d200959da94caf8cde1" },
+    { path = "fonts/OFL.txt", license = "OFL-1.1", checksum = "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2" },
+    { path = "fonts/UFL.txt", license = "Ubuntu-font-1.0", checksum = "2f0015108d68627bd788d313f529c21ff4da2c2c42a5e1f3883acc83480f9002" },
+]

@@ -3,6 +3,7 @@ name = "pequliar-plugin"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lib]
@@ -12,9 +13,21 @@ crate-type = ["cdylib"]
 [dependencies]
 pequliar-dsp = { path = "../pequliar-dsp" }
 
+egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
+nice-plug-egui = "0.6"
+keyboard-types = "0.8"
+realfft = "3"
+serde = { version = "1", features = ["derive"] }
+
 [dependencies.nice-plug]
 version = "0.4.2"
-# The defaults add VST3 and a custom interface. We need neither yet.
+# The defaults add VST3, which we don't need yet.
 default-features = false
-# In debug builds, stop the program if the audio thread allocates memory.
-features = ["assert_process_allocs"]
+features = [
+    "editor",
+    # In debug builds, stop the program if the audio thread allocates memory.
+    "assert_process_allocs",
+]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"

@@ -1,0 +1,18 @@
+Pequliar EQ contains the libraries below, and the standard library of Rust by
+The Rust Project Developers (MIT or Apache-2.0). Their licenses ask for these
+notices. Where a license only says "<copyright holders>" or "<owner>", the
+library didn't include a copy of its own, and its authors are listed above it.
+
+{{#each licenses}}
+================================================================================
+{{{name}}}, used by:
+{{#each used_by}}
+  {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+{{#each crate.authors}}
+    by {{{this}}}
+{{/each}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

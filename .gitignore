@@ -1,5 +1,4 @@
 /target
 # Holds a path that only makes sense on your own machine.
 /.cargo/config.toml
-Cargo.lock
 dev

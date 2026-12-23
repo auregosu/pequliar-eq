@@ -1,0 +1,49 @@
+# Pushing a tag such as v0.1.0 builds the plugin and publishes it on GitHub.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compare the tag with the version in Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version."
+            exit 1
+          fi
+
+      # A Linux library doesn't load on systems that are older than the one it
+      # was built on. So build on an older one, Debian 12.
+      - name: Test, build and collect the licenses of the libraries
+        run: |
+          docker run --rm --volume "$PWD:/pequliar" --workdir /pequliar rust:1-bookworm sh -ec "
+            cargo test --locked
+            cargo build --locked --release -p pequliar-plugin
+            cargo install --locked --version 0.9.3 --features cli cargo-about
+            cargo about generate --locked --fail \
+              --manifest-path crates/pequliar-plugin/Cargo.toml --config about.toml \
+              --output-file target/THIRD-PARTY-LICENSES.txt about.hbs
+          "
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          folder=pequliar-eq-$version
+          mkdir "$folder"
+          cp target/release/libpequliar_plugin.so "$folder/pequliar-eq.clap"
+          cp LICENSE README.md target/THIRD-PARTY-LICENSES.txt "$folder"
+          tar -czf "$folder-linux-x86_64.tar.gz" "$folder"
+          gh release create "$GITHUB_REF_NAME" "$folder-linux-x86_64.tar.gz" --verify-tag \
+            --title "Pequliar EQ $version" --generate-notes

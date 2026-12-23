@@ -1,102 +1,49 @@
-//! The thin layer between the DAW and `pequliar-dsp`: parameters, setup and buffers.
+// Copyright (C) 2026 Aureliusz Litwin
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The layer between the DAW and `pequliar-dsp`: parameters, audio buffers and
+//! the interface.
 
 use std::sync::Arc;
 
-use pequliar_dsp::{Biquad, Coefficients};
 use nice_plug::prelude::*;
 
-const MAX_CHANNELS: usize = 2;
+mod editor;
+mod engine;
+mod entry;
+mod listen;
+mod params;
+mod ramp;
+mod reaper;
+mod shared;
 
-struct Eq {
+use editor::EqEditor;
+use engine::{BLOCK_SIZE, Engine};
+use params::EqParams;
+use reaper::Daw;
+use shared::Shared;
+
+pub struct Pequliar {
     params: Arc<EqParams>,
-    sample_rate: f64,
-    coefficients: Coefficients,
-    filters: [Biquad; MAX_CHANNELS],
+    shared: Arc<Shared>,
+    engine: Engine,
+    daw: Daw,
 }
 
-#[derive(Params)]
-struct EqParams {
-    // Saved projects and automation refer to these ids, so never change one
-    // after you have used the plugin in a real project.
-    #[id = "freq"]
-    frequency: FloatParam,
-    #[id = "gain"]
-    gain: FloatParam,
-    #[id = "q"]
-    q: FloatParam,
-}
-
-impl Default for EqParams {
+impl Default for Pequliar {
     fn default() -> Self {
-        // Smoothing spreads a knob movement over 20 ms. Without it, the sudden
-        // jumps in the filter's settings can be heard as clicks.
-        let smoothing = || SmoothingStyle::Logarithmic(20.0);
         Self {
-            frequency: FloatParam::new(
-                "Frequency",
-                1_000.0,
-                FloatRange::Skewed {
-                    min: 10.0,
-                    max: 20_000.0,
-                    factor: FloatRange::skew_factor(-2.0),
-                },
-            )
-            .with_smoother(smoothing())
-            .with_value_to_string(formatters::v2s_f32_hz_then_khz(2))
-            .with_string_to_value(formatters::s2v_f32_hz_then_khz()),
-            gain: FloatParam::new(
-                "Gain",
-                0.0,
-                FloatRange::Linear {
-                    min: -30.0,
-                    max: 30.0,
-                },
-            )
-            // Decibels are already logarithmic, and can be zero or negative.
-            .with_smoother(SmoothingStyle::Linear(20.0))
-            .with_step_size(0.01)
-            .with_unit(" dB"),
-            q: FloatParam::new(
-                "Q",
-                1.0,
-                FloatRange::Skewed {
-                    min: 0.1,
-                    max: 30.0,
-                    factor: FloatRange::skew_factor(-2.0),
-                },
-            )
-            .with_smoother(smoothing())
-            .with_value_to_string(formatters::v2s_f32_rounded(2)),
+            params: Default::default(),
+            shared: Default::default(),
+            engine: Default::default(),
+            // SAFETY: The DAW keeps its host alive longer than the plugin.
+            daw: unsafe { Daw::new(entry::host()) },
         }
     }
 }
 
-impl Default for Eq {
-    fn default() -> Self {
-        Self {
-            params: Arc::new(EqParams::default()),
-            sample_rate: 48_000.0,
-            coefficients: Coefficients::IDENTITY,
-            filters: Default::default(),
-        }
-    }
-}
-
-impl Eq {
-    fn update_coefficients(&mut self) {
-        // A digital filter can't be centred at or above half the sample rate.
-        let highest = self.sample_rate * 0.49;
-        self.coefficients = Coefficients::bell(
-            self.sample_rate,
-            f64::from(self.params.frequency.smoothed.next()).min(highest),
-            f64::from(self.params.gain.smoothed.next()),
-            f64::from(self.params.q.smoothed.next()),
-        );
-    }
-}
-
-impl Plugin for Eq {
-    const NAME: &'static str = "Pequliar";
+impl Plugin for Pequliar {
+    const NAME: &'static str = "Pequliar EQ";
     const VENDOR: &'static str = "auregosu";
     const URL: &'static str = "";
     const EMAIL: &'static str = "";
@@ -115,7 +62,7 @@ impl Plugin for Eq {
         },
     ];
 
-    type Editor = ();
+    type Editor = EqEditor;
     type SysExMessage = ();
     type BackgroundTask = ();
 
@@ -123,20 +70,31 @@ impl Plugin for Eq {
         self.params.clone()
     }
 
+    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
+        editor::create(self.params.clone(), self.shared.clone())
+    }
+
+    /// Called when the DAW starts the plugin, and again if the audio device gets
+    /// another sample rate.
     fn activate(
         &mut self,
         _audio_io_layout: &AudioIOLayout,
         buffer_config: &BufferConfig,
         _context: &mut impl ActivateContext<Self>,
     ) -> bool {
-        self.sample_rate = f64::from(buffer_config.sample_rate);
+        self.shared.set_sample_rate(buffer_config.sample_rate);
+        // SAFETY: CLAP only activates plugins on the main thread, and after they
+        // were initialized.
+        let project_rate = unsafe { self.daw.project_rate() };
+        self.shared.set_project_rate(project_rate);
+        self.engine
+            .set_sample_rate(f64::from(buffer_config.sample_rate));
         true
     }
 
     /// Called before playback starts, and whenever old audio should be dropped.
     fn reset(&mut self) {
-        self.filters.iter_mut().for_each(Biquad::reset);
-        self.update_coefficients();
+        self.engine.reset(&self.params);
     }
 
     /// Runs on the audio thread, which must finish on time or the sound drops
@@ -147,24 +105,29 @@ impl Plugin for Eq {
         _aux: &mut AuxiliaryBuffers,
         _context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
-        for channels in buffer.iter_samples() {
-            // Both channels hear the same settings, so this runs once per
-            // moment in time, not once per channel.
-            if self.params.frequency.smoothed.is_smoothing()
-                || self.params.gain.smoothed.is_smoothing()
-                || self.params.q.smoothed.is_smoothing()
-            {
-                self.update_coefficients();
+        let samples = buffer.samples();
+        let channels = buffer.as_slice();
+        let mut frames = [[0.0; 2]; BLOCK_SIZE];
+
+        for start in (0..samples).step_by(BLOCK_SIZE) {
+            let frames = &mut frames[..BLOCK_SIZE.min(samples - start)];
+            // A mono track counts as two equal channels.
+            for (offset, frame) in frames.iter_mut().enumerate() {
+                let sample = |channel: usize| f64::from(channels[channel][start + offset]);
+                *frame = [sample(0), sample(channels.len() - 1)];
             }
-            for (sample, filter) in channels.into_iter().zip(&mut self.filters) {
-                *sample = filter.process(&self.coefficients, f64::from(*sample)) as f32;
+            self.engine.process(&self.params, &self.shared, frames);
+            for (offset, frame) in frames.iter().enumerate() {
+                for (channel, sample) in channels.iter_mut().zip(frame) {
+                    channel[start + offset] = *sample as f32;
+                }
             }
         }
         ProcessStatus::Normal
     }
 }
 
-impl ClapPlugin for Eq {
+impl ClapPlugin for Pequliar {
     // DAWs find the plugin by this id. Like the parameter ids, keep it stable.
     const CLAP_ID: &'static str = "dev.pequliar.eq";
     const CLAP_DESCRIPTION: Option<&'static str> = Some("A parametric equalizer");
@@ -177,5 +140,3 @@ impl ClapPlugin for Eq {
         ClapFeature::Mono,
     ];
 }
-
-nice_export_clap!(Eq);

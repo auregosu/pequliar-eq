@@ -1,4 +1,7 @@
-use std::f64::consts::PI;
+// Copyright (C) 2026 Aureliusz Litwin
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::f64::consts::TAU;
 
 /// The five numbers that decide what a biquad filter does.
 ///
@@ -23,33 +26,49 @@ impl Coefficients {
         a2: 0.0,
     };
 
-    /// A bell that boosts or cuts by `gain_db` around `frequency` (in Hz).
+    /// The filter that undoes this one, by swapping input and feedback terms.
     ///
-    /// `frequency` must be above zero and below half of `sample_rate`.
-    pub fn bell(sample_rate: f64, frequency: f64, gain_db: f64, q: f64) -> Self {
-        let big_a = 10f64.powf(gain_db / 40.0);
-        let w0 = 2.0 * PI * frequency / sample_rate;
-        let alpha = f64::sin(w0) / (2.0 * q);
-        let a0_inverse = big_a / (big_a + alpha);
-
-        let b0 = (big_a * alpha + 1.0) * a0_inverse;
-        let b1 = -2.0 * f64::cos(w0) * a0_inverse;
-        let b2 = (1.0 - big_a * alpha) * a0_inverse;
-        //  a1 = b1
-        let a2 = (1.0 - alpha / big_a) * a0_inverse;
-
+    /// This is only stable if the filter has all its zeros inside the unit
+    /// circle.
+    pub(crate) fn inverse(&self) -> Self {
         Self {
-            b0,
-            b1,
-            b2,
-            a1: b1,
-            a2,
+            b0: 1.0 / self.b0,
+            b1: self.a1 / self.b0,
+            b2: self.a2 / self.b0,
+            a1: self.b1 / self.b0,
+            a2: self.b2 / self.b0,
         }
+    }
+
+    /// The same filter with its output multiplied by `gain`.
+    pub(crate) fn scaled(&self, gain: f64) -> Self {
+        Self {
+            b0: self.b0 * gain,
+            b1: self.b1 * gain,
+            b2: self.b2 * gain,
+            ..*self
+        }
+    }
+
+    /// The square of the gain at `frequency`, as a plain multiplier.
+    pub(crate) fn squared_gain_at(&self, sample_rate: f64, frequency: f64) -> f64 {
+        // At 0 Hz and at half the sample rate a biquad is a simple sum, and in
+        // between its squared gain is a blend of three terms. Written this way
+        // it stays accurate at very low frequencies.
+        let p1 = (TAU * frequency / sample_rate / 2.0).sin().powi(2);
+        let p0 = 1.0 - p1;
+        let blend = |c0: f64, c1: f64, c2: f64| {
+            (c0 + c1 + c2).powi(2) * p0 + (c0 - c1 + c2).powi(2) * p1 - 16.0 * c0 * c2 * p0 * p1
+        };
+        (blend(self.b0, self.b1, self.b2) / blend(1.0, self.a1, self.a2)).max(0.0)
     }
 }
 
+/// Anything quieter than this, about -600 dB, counts as silence.
+const SILENCE: f64 = 1e-30;
+
 /// One biquad filter's memory. Each audio channel needs its own.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Biquad {
     /// Last input
     x1: f64,
@@ -63,22 +82,21 @@ pub struct Biquad {
 
 impl Biquad {
     /// Filters one sample.
+    #[inline]
     pub fn process(&mut self, coefficients: &Coefficients, input: f64) -> f64 {
         // Calculate next output
         let output =
             coefficients.b0 * input + coefficients.b1 * self.x1 + coefficients.b2 * self.x2
                 - coefficients.a1 * self.y1
                 - coefficients.a2 * self.y2;
+        // After the music stops, a filter's output shrinks forever without
+        // reaching zero. Processors are very slow with such tiny numbers.
+        let output = if output.abs() < SILENCE { 0.0 } else { output };
         // Update values of previous samples for future calculations
         self.x2 = self.x1;
         self.x1 = input;
         self.y2 = self.y1;
         self.y1 = output;
         output
-    }
-
-    /// Forgets all past audio.
-    pub fn reset(&mut self) {
-        *self = Self::default();
     }
 }
