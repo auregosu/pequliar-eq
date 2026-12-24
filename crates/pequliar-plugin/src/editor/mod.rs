@@ -10,6 +10,7 @@ use keyboard_types::NamedKey;
 use nice_plug::{
     context::gui::GuiContext,
     editor::{ResizeHint, dpi::LogicalSize},
+    prelude::TrackInfo,
 };
 use nice_plug_egui::{
     EguiEditor, EguiEditorState, EguiNiceSettings, Frame, KeyCapture, NiceEguiApp, RepaintNotifier,
@@ -113,6 +114,8 @@ pub struct App {
     /// The sound of another track that the graph shows, and how much of it had been
     /// played when that started.
     auxiliary: Option<(Sound, usize)>,
+    /// The name of the plugin's own track, or nothing if the DAW doesn't tell.
+    track_name: String,
     /// The main band while the panel shows its dynamics.
     shown_dynamics: Option<usize>,
     fades: Fades,
@@ -139,6 +142,7 @@ impl App {
             meter: Meter::new(meter::Mode::Peak),
             output: OutputMenu::default(),
             auxiliary: None,
+            track_name: String::new(),
             shown_dynamics: None,
             fades: Fades::default(),
         }
@@ -371,6 +375,11 @@ impl NiceEguiApp for App {
         self.host = None;
         self.keyboard = Keyboard::default();
         self.shared.listen.set(None);
+    }
+
+    /// The DAW also calls this while the window is closed.
+    fn track_info_changed(&mut self, info: TrackInfo) {
+        info.name().clone_into(&mut self.track_name);
     }
 }
 

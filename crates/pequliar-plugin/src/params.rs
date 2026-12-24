@@ -27,7 +27,7 @@ pub const MAX_GAIN: f32 = 30.0;
 pub const MAX_SCALE: f32 = 200.0;
 
 /// How many stereo sounds from other tracks the plugin can take.
-pub const AUXILIARY_COUNT: usize = 3;
+pub const AUXILIARY_COUNT: usize = 1;
 
 pub const MIN_THRESHOLD: f32 = -80.0;
 pub const MAX_THRESHOLD: f32 = 0.0;
@@ -495,6 +495,15 @@ pub enum Sound {
     Track,
     #[id = "3+4"]
     #[name = "Channels 3+4"]
+    // These existed for a while. Without them, the window forgets everything.
+    #[serde(
+        alias = "Channels56",
+        alias = "Channel5",
+        alias = "Channel6",
+        alias = "Channels78",
+        alias = "Channel7",
+        alias = "Channel8"
+    )]
     Channels34,
     #[id = "3"]
     #[name = "Channel 3"]
@@ -502,39 +511,12 @@ pub enum Sound {
     #[id = "4"]
     #[name = "Channel 4"]
     Channel4,
-    #[id = "5+6"]
-    #[name = "Channels 5+6"]
-    Channels56,
-    #[id = "5"]
-    #[name = "Channel 5"]
-    Channel5,
-    #[id = "6"]
-    #[name = "Channel 6"]
-    Channel6,
-    #[id = "7+8"]
-    #[name = "Channels 7+8"]
-    Channels78,
-    #[id = "7"]
-    #[name = "Channel 7"]
-    Channel7,
-    #[id = "8"]
-    #[name = "Channel 8"]
-    Channel8,
 }
 
 impl Sound {
     /// Those that can come from other tracks.
-    pub const AUXILIARY: [Self; 3 * AUXILIARY_COUNT] = [
-        Self::Channels34,
-        Self::Channel3,
-        Self::Channel4,
-        Self::Channels56,
-        Self::Channel5,
-        Self::Channel6,
-        Self::Channels78,
-        Self::Channel7,
-        Self::Channel8,
-    ];
+    pub const AUXILIARY: [Self; 3 * AUXILIARY_COUNT] =
+        [Self::Channels34, Self::Channel3, Self::Channel4];
 
     pub fn channels(self) -> RangeInclusive<usize> {
         match self {
@@ -542,12 +524,6 @@ impl Sound {
             Self::Channels34 => 3..=4,
             Self::Channel3 => 3..=3,
             Self::Channel4 => 4..=4,
-            Self::Channels56 => 5..=6,
-            Self::Channel5 => 5..=5,
-            Self::Channel6 => 6..=6,
-            Self::Channels78 => 7..=8,
-            Self::Channel7 => 7..=7,
-            Self::Channel8 => 8..=8,
         }
     }
 
@@ -710,7 +686,7 @@ mod tests {
 
     #[test]
     fn a_sound_is_picked_by_its_channels() {
-        let auxiliary = [[3.0, 4.0], [5.0, 6.0], [7.0, 8.0]];
+        let auxiliary = [[3.0, 4.0]];
         for index in 0..Sound::variants().len() {
             let sound = Sound::from_index(index);
             let picked = sound.pick([1.0, 2.0], auxiliary);

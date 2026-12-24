@@ -1,13 +1,14 @@
 // Copyright (C) 2026 Aureliusz Litwin
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Asks REAPER for the sample rate of the project, and for the name and the channels
-//! of the track.
+//! Asks REAPER for the sample rate of the project, and for the tracks that send their
+//! sound to the plugin.
 //!
-//! CLAP only tells a plugin at which rate it runs. That is the rate of the audio
-//! device, which can differ from the one in REAPER's project settings. It also
-//! doesn't tell which track sends its sound to which input. But REAPER lets CLAP
+//! CLAP and VST3 only tell a plugin at which rate it runs. That is the rate of the
+//! audio device, which can differ from the one in REAPER's project settings. They
+//! also don't tell where the sound of an input comes from. But REAPER lets CLAP
 //! plugins call its own functions, as described in `reaper_plugin.h` of its SDK.
+//! VST3 plugins would have to ask for them in another way, so they do without.
 
 use std::{
     ffi::{CStr, c_char, c_int, c_void},
@@ -39,8 +40,6 @@ type GetSendInfo = unsafe extern "C" fn(
 ) -> f64;
 type GetReceiveName =
     unsafe extern "C" fn(track: *mut c_void, index: c_int, name: *mut c_char, size: c_int) -> bool;
-type GetTrackName =
-    unsafe extern "C" fn(track: *mut c_void, name: *mut c_char, size: c_int) -> bool;
 
 // What `clap_get_reaper_context` can return.
 const TRACK: c_int = 1;
@@ -50,12 +49,9 @@ const CHANNEL_COUNT: c_int = 5;
 /// The sends that arrive at a track.
 const RECEIVES: c_int = -1;
 
-/// The track that the plugin is on, and its channels.
+/// The channels of the track that the plugin is on.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Routing {
-    /// REAPER numbers the tracks that the user hasn't named. `None` for a plugin
-    /// on an item.
-    pub track_name: Option<String>,
     pub channel_count: usize,
     pub receives: Vec<Receive>,
 }
@@ -139,7 +135,6 @@ impl Daw {
             // A plugin on an item has no track, so nothing sends to it.
             let track = reaper.context(TRACK).filter(|track| !track.is_null());
             Some(Routing {
-                track_name: track.and_then(|track| reaper.track_name(track)),
                 channel_count,
                 receives: track
                     .and_then(|track| reaper.receives(track))
@@ -183,15 +178,6 @@ impl Reaper {
         unsafe {
             let get_context: GetContext = self.function(c"clap_get_reaper_context")?;
             Some(get_context(self.host, what))
-        }
-    }
-
-    unsafe fn track_name(&self, track: *mut c_void) -> Option<String> {
-        // SAFETY: This is the type from REAPER's SDK, and `track` comes from REAPER
-        // just now.
-        unsafe {
-            let get_name: GetTrackName = self.function(c"GetTrackName")?;
-            read_name(|name, size| get_name(track, name, size))
         }
     }
 
@@ -270,7 +256,6 @@ mod tests {
             name: name.to_owned(),
         };
         let routing = Routing {
-            track_name: Some("Bass".to_owned()),
             channel_count: 6,
             receives: vec![
                 receive(3..=4, "Kick"),

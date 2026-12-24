@@ -248,3 +248,13 @@ impl ClapPlugin for Pequliar {
         ClapFeature::Mono,
     ];
 }
+
+impl Vst3Plugin for Pequliar {
+    // Like the CLAP id, this can never change after a release.
+    const VST3_CLASS_ID: [u8; 16] = *b"auregosuPequliar";
+    const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] =
+        &[Vst3SubCategory::Fx, Vst3SubCategory::Eq];
+}
+
+// The CLAP has its entry in `entry.rs`.
+nice_export_vst3!(Pequliar);

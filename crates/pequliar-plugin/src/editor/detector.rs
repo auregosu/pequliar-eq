@@ -13,7 +13,7 @@ use super::{
     dynamics_panel::small_button,
     edit::Setter,
     theme,
-    tracks::{auxiliary_input, cut},
+    tracks::{cut, side},
 };
 use crate::{
     params::{BandParams, DetectorRange, MAX_FREQUENCY, MIN_FREQUENCY, Sound},
@@ -87,7 +87,7 @@ fn menu(ui: &mut Ui, set: &mut Setter, bands: &[&BandParams], routing: Option<&R
     }
     let offered: Vec<Sound> = Sound::AUXILIARY
         .into_iter()
-        .filter(|sound| is_offered(*sound, routing) || current == Some(*sound))
+        .filter(|sound| !is_missing(*sound, routing) || current == Some(*sound))
         .collect();
     if offered.is_empty() {
         ui.add_enabled(false, Button::new("Auxiliary"))
@@ -98,8 +98,8 @@ fn menu(ui: &mut Ui, set: &mut Setter, bands: &[&BandParams], routing: Option<&R
     } else {
         let used = current.filter(|sound| *sound != Sound::Track);
         let text = match used {
-            Some(sound) => format!("Auxiliary {}", short(sound)),
-            None => "Auxiliary".to_owned(),
+            Some(sound) if routing.is_some() => format!("Auxiliary {}", short(sound)),
+            _ => "Auxiliary".to_owned(),
         };
         let button = Button::new(text)
             .selected(used.is_some())
@@ -170,15 +170,6 @@ fn is_missing(sound: Sound, routing: Option<&Routing>) -> bool {
     sound != Sound::Track && routing.is_some_and(|routing| !routing.has(&sound.channels()))
 }
 
-/// Other DAWs than REAPER have no numbers for the channels, so there the user can
-/// only choose between the inputs.
-fn is_offered(sound: Sound, routing: Option<&Routing>) -> bool {
-    match routing {
-        Some(routing) => routing.has(&sound.channels()),
-        None => !sound.is_single(),
-    }
-}
-
 /// Such as "3" and "3+4".
 fn short(sound: Sound) -> String {
     let channels = sound.channels();
@@ -198,10 +189,11 @@ fn channels(sound: Sound) -> String {
     format!("{word} {}", short(sound))
 }
 
-/// The channels, and the tracks that send to them.
-pub fn name(sound: Sound, routing: Option<&Routing>) -> String {
+/// The channels, and the tracks that send to them. Other DAWs than REAPER have no
+/// numbers for the channels.
+fn name(sound: Sound, routing: Option<&Routing>) -> String {
     let Some(routing) = routing else {
-        return auxiliary_input(sound);
+        return side(sound).to_owned();
     };
     let sources = routing.sources(&sound.channels()).join(", ");
     if sources.is_empty() {

@@ -29,7 +29,7 @@ thread_local! {
     static HOST: Cell<*const clap_host> = const { Cell::new(ptr::null()) };
 }
 
-/// Only [`Pequliar::default`] can use this. It is null outside of a DAW.
+/// Only [`Pequliar::default`] can use this. It is null in a VST3 and outside of a DAW.
 pub fn host() -> *const clap_host {
     HOST.get()
 }

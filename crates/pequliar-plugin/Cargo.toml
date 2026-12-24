@@ -21,10 +21,11 @@ serde = { version = "1", features = ["derive"] }
 
 [dependencies.nice-plug]
 version = "0.4.2"
-# The defaults add VST3, which we don't need yet.
 default-features = false
 features = [
     "editor",
+    # Every build is a CLAP and a VST3 at the same time.
+    "vst3",
     # In debug builds, stop the program if the audio thread allocates memory.
     "assert_process_allocs",
 ]

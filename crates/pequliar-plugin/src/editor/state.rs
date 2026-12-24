@@ -125,11 +125,16 @@ mod tests {
 
     #[test]
     fn old_projects_keep_the_other_settings() {
-        for old in ["Mid", "AuxiliaryAndTrack"] {
+        let auxiliary = Source::Tracks(Sound::Channels34);
+        for (old, new) in [
+            (r#""Mid""#, Source::Full),
+            (r#""AuxiliaryAndTrack""#, Source::Full),
+            (r#"{"Tracks":"Channel6"}"#, auxiliary),
+        ] {
             let saved =
-                format!(r#"{{"gain_range":6.0,"analyzer":{{"source":"{old}","range":60.0}}}}"#);
+                format!(r#"{{"gain_range":6.0,"analyzer":{{"source":{old},"range":60.0}}}}"#);
             let state: UiState = deserialize_field(&saved).unwrap();
-            assert_eq!(state.analyzer.source, Source::Full);
+            assert_eq!(state.analyzer.source, new);
             assert_eq!((state.gain_range, state.analyzer.range), (6.0, 60.0));
         }
     }

@@ -452,7 +452,7 @@ mod tests {
     }
 
     /// Runs the engine on what `input` gives for each sample: the sound of the
-    /// track, and that on channel 6. Returns the left output.
+    /// track, and that on channel 4. Returns the left output.
     fn run(
         engine: &mut Engine,
         params: &EqParams,
@@ -475,7 +475,7 @@ mod tests {
             let sound: [_; BLOCK_SIZE] = std::array::from_fn(|n| input(start + n));
             let mut frames = sound.map(|(sample, _)| [sample; 2]);
             let mut auxiliary = SILENCE;
-            auxiliary[1] = sound.map(|(_, sample)| [0.0, sample]);
+            auxiliary[0] = sound.map(|(_, sample)| [0.0, sample]);
             engine.process(params, shared, &mut frames, &auxiliary);
             output.extend(frames.map(|[left, _]| left));
         }
@@ -527,12 +527,11 @@ mod tests {
         let (loud, quiet) = (sine(-10.0), sine(-50.0));
         for (sound, placement, change) in [
             (Track, Stereo, 0.0),
-            (Channels34, Stereo, 0.0),
-            (Channels56, Stereo, -9.0),
+            (Channels34, Stereo, -9.0),
             // The left one of these two is silent.
-            (Channels56, Left, 0.0),
-            (Channel5, Left, 0.0),
-            (Channel6, Left, -9.0),
+            (Channels34, Left, 0.0),
+            (Channel3, Left, 0.0),
+            (Channel4, Left, -9.0),
         ] {
             set(&dynamics.sound, sound);
             set(&params.bands[0].placement, placement);
@@ -557,7 +556,7 @@ mod tests {
         set(&band.frequency, 10_000.0);
         set(&band.gain, 6.0);
         let dynamics = make_dynamic(&params, -9.0);
-        set(&dynamics.sound, Sound::Channels56);
+        set(&dynamics.sound, Sound::Channels34);
         for (range, placement, shift) in [
             (Band, Stereo, 0.0),
             (Full, Stereo, -9.0),

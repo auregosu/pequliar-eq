@@ -34,7 +34,7 @@ impl App {
         let names = |source| match source {
             Source::LeftAndRight => ["Left", "Right"].map(str::to_owned),
             Source::MidAndSide => ["Mid", "Side"].map(str::to_owned),
-            Source::Tracks(sound) => track_names(sound, auxiliary, routing),
+            Source::Tracks(sound) => track_names(sound, auxiliary, routing, &self.track_name),
             _ => ["Before", "After"].map(str::to_owned),
         };
 
@@ -100,7 +100,7 @@ impl App {
                     }
                 });
             if menu.response.clicked() {
-                // The user may have renamed a track.
+                // The user may have renamed one of the other tracks.
                 (self.ask_for_routing)();
             }
             menu.response.on_hover_text(
