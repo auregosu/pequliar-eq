@@ -106,7 +106,7 @@ impl Selection {
     }
 
     /// The selected bands that have a gain.
-    fn with_gain<'a>(&self, params: &'a EqParams) -> Vec<&'a BandParams> {
+    pub fn with_gain<'a>(&self, params: &'a EqParams) -> Vec<&'a BandParams> {
         let mut bands = self.bands(params);
         bands.retain(|band| band.filter_shape().uses_gain());
         bands
@@ -147,21 +147,35 @@ impl Selection {
         bands
     }
 
-    fn dynamic_button(&self, ui: &mut Ui, params: &EqParams, set: &mut Setter) {
-        let bands = self.with_gain(params);
-        let (name, range) = if self.is_dynamic(params) {
-            ("Make static", 0.0)
+    /// The same for the panel, which stays there while a range passes zero.
+    pub fn in_dynamics_panel<'a>(&self, params: &'a EqParams) -> Vec<&'a BandParams> {
+        let bands = self.dynamic(params);
+        if bands.is_empty() {
+            self.with_gain(params)
         } else {
-            ("Make dynamic", FIRST_RANGE)
+            bands
+        }
+    }
+
+    fn dynamic_button(&self, ui: &mut Ui, params: &EqParams, set: &mut Setter) {
+        let is_dynamic = self.is_dynamic(params);
+        let name = if is_dynamic {
+            "Make static"
+        } else {
+            "Make dynamic"
         };
-        if ui
-            .add_enabled(!bands.is_empty(), Button::new(name))
-            .clicked()
-        {
-            for band in bands {
-                set.set(&band.dynamics.range, range);
-            }
+        let has_gain = !self.with_gain(params).is_empty();
+        if ui.add_enabled(has_gain, Button::new(name)).clicked() {
+            self.make_dynamic(!is_dynamic, params, set);
             ui.close();
+        }
+    }
+
+    /// Lets the gain of the selected bands follow the sound, or stops that.
+    pub fn make_dynamic(&self, wanted: bool, params: &EqParams, set: &mut Setter) {
+        let range = if wanted { FIRST_RANGE } else { 0.0 };
+        for band in self.with_gain(params) {
+            set.set(&band.dynamics.range, range);
         }
     }
 

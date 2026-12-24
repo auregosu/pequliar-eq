@@ -61,9 +61,9 @@ impl Default for Readings {
 }
 
 pub struct Meter {
-    channels: [Channel; 2],
-    weighting: [Coefficients; 2],
+    needles: [Needle; 2],
     needle_step: f64,
+    weighting: Weighting,
     fast: Steps<RMS_STEPS, 2>,
     slow: Steps<SHORT_TERM_STEPS, 1>,
     /// How many of the latest slow steps in a row may count as part of the mix.
@@ -73,18 +73,12 @@ pub struct Meter {
     readings: Readings,
 }
 
-#[derive(Default)]
-struct Channel {
-    weighting: [Biquad; 2],
-    needle: Needle,
-}
-
 impl Meter {
     pub fn new(sample_rate: f64) -> Self {
         Self {
-            channels: Default::default(),
-            weighting: k_weighting(sample_rate),
+            needles: Default::default(),
             needle_step: 1.0 / sample_rate,
+            weighting: Weighting::new(sample_rate),
             fast: Steps::new(sample_rate / FAST_RATE),
             slow: Steps::new(sample_rate / SLOW_RATE),
             steps_that_count: 0,
@@ -111,24 +105,15 @@ impl Meter {
     /// out of the integrated loudness.
     pub fn process(&mut self, frame: [f64; 2], counts: bool) {
         self.step_counts &= counts;
-        let mut weighted_power = 0.0;
-        for (channel, sample) in self.channels.iter_mut().zip(frame) {
-            channel.needle.follow(sample.abs(), self.needle_step);
-            let weighted = self
-                .weighting
-                .iter()
-                .zip(&mut channel.weighting)
-                .fold(sample, |sample, (filter, memory)| {
-                    memory.process(filter, sample)
-                });
-            weighted_power += weighted * weighted;
+        for (needle, sample) in self.needles.iter_mut().zip(frame) {
+            needle.follow(sample.abs(), self.needle_step);
         }
 
         if self.fast.add(frame.map(|sample| sample * sample)) {
             self.readings.rms = self.fast.mean(RMS_STEPS).map(decibels);
-            self.readings.vu = [0, 1].map(|channel| self.channels[channel].needle.vu());
+            self.readings.vu = self.needles.each_ref().map(Needle::vu);
         }
-        if self.slow.add([weighted_power]) {
+        if self.slow.add([self.weighting.power(frame)]) {
             let [momentary] = self.slow.mean(MOMENTARY_STEPS);
             let [short_term] = self.slow.mean(SHORT_TERM_STEPS);
             self.readings.momentary = loudness(momentary);
@@ -158,8 +143,46 @@ fn decibels(power: f64) -> f64 {
 
 /// Turns weighted power into LUFS. The offset cancels the boost that the
 /// weighting gives a 1 kHz tone.
-fn loudness(power: f64) -> f64 {
+pub(crate) fn loudness(power: f64) -> f64 {
     (decibels(power) - 0.691).max(SILENCE_DB)
+}
+
+/// Weighs the frequencies of stereo audio the way ears do.
+#[derive(Clone)]
+pub(crate) struct Weighting {
+    filters: [Coefficients; 2],
+    /// For the left and the right channel.
+    memory: [[Biquad; 2]; 2],
+}
+
+impl Weighting {
+    pub fn new(sample_rate: f64) -> Self {
+        Self {
+            filters: Self::filters(sample_rate),
+            memory: Default::default(),
+        }
+    }
+
+    pub fn filters(sample_rate: f64) -> [Coefficients; 2] {
+        k_weighting(sample_rate)
+    }
+
+    /// The power of one left and right sample together, for [`loudness`].
+    #[inline]
+    pub fn power(&mut self, frame: [f64; 2]) -> f64 {
+        let mut power = 0.0;
+        for (memory, sample) in self.memory.iter_mut().zip(frame) {
+            let weighted = self
+                .filters
+                .iter()
+                .zip(memory)
+                .fold(sample, |sample, (filter, memory)| {
+                    memory.process(filter, sample)
+                });
+            power += weighted * weighted;
+        }
+        power
+    }
 }
 
 /// The two filters that BS.1770 calls K-weighting: a shelf that stands for the

@@ -46,7 +46,8 @@ impl Editing {
             .param_map()
             .into_iter()
             .map(|(id, param, _group)| (id, param))
-            // Comparing with the bypassed sound shouldn't fill up the history.
+            // This is only for comparing. So it is the same for A and B, and doesn't
+            // fill up the history.
             .filter(|(id, _)| id != "bypass")
             .collect();
         let mut editing = Self {
@@ -218,5 +219,19 @@ impl Setter<'_> {
         self.begin(param);
         self.change_normalized(param, value);
         self.end(param);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_have_everything_but_the_bypass() {
+        let params = EqParams::default();
+        let saved = Editing::new(&params).save();
+        assert!(saved.contains_key("auto_gain") && saved.contains_key("output"));
+        assert!(!saved.contains_key("bypass"));
+        assert_eq!(saved.len(), params.param_map().len() - 1);
     }
 }

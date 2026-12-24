@@ -4,7 +4,7 @@
 //! The settings of the selected bands, in a box that floats over the graph.
 
 use egui::{
-    Align, Area, Color32, FontId, Layout, Rect, Sense, Ui, UiBuilder, pos2,
+    Align, Area, Color32, FontId, Layout, Rect, Sense, Ui, UiBuilder, lerp, pos2,
     text::{LayoutJob, TextFormat},
     vec2,
 };
@@ -14,8 +14,8 @@ use pequliar_dsp::Shape;
 use super::{
     App,
     controls::{Quantity, choice, gain_knob, knob},
-    draw, dynamics_panel,
-    icons::{Icon, icon_button},
+    draw, dynamics_panel, fade,
+    icons::{self, Icon, icon_button},
     selection::each,
     theme,
 };
@@ -29,16 +29,21 @@ const HEIGHT: f32 = 104.0;
 const BUMP: f32 = 14.0;
 /// Leaves the frequencies at the bottom of the graph in sight.
 const DISTANCE_TO_BOTTOM: f32 = 24.0;
-const DISTANCE_TO_SIDE: f32 = 6.0;
 /// The same on both sides, so that the knobs are in the middle.
 const SIDE_WIDTH: f32 = 120.0;
+/// How far the button that makes the bands dynamic or static sticks out on the
+/// right.
+const FLAP_WIDTH: f32 = 20.0;
+/// While the wheel turns at least this often, in seconds, it counts as one
+/// movement.
+const WHEEL_PAUSE: f32 = 0.6;
 /// How visible the box is while it lets the user reach the graph behind it.
 const GHOST: f32 = 0.25;
 
 const HINT: &str = "Double-click the graph to add a band. Drag it to move it, scroll over it to \
                     change its Q, and right-click it for more.\n\
-                    Drag the ring around the gain knob to make the gain follow the sound, or \
-                    scroll over the band with Ctrl.\n\
+                    Click \"DYNAMICS\" beside the settings of a band to make its gain follow the \
+                    sound, or scroll over the band with Ctrl.\n\
                     Drag over an empty space to select several bands. Hold Ctrl to drag a band in \
                     only one direction.\n\
                     Hold Alt for finer steps, and Shift to hear only the frequencies under the \
@@ -54,38 +59,60 @@ enum Action {
 /// Where the box goes on the graph. It is wider for dynamic bands.
 pub fn area(graph: Rect, is_dynamic: bool) -> Rect {
     let mut size = vec2(WIDTH, HEIGHT + BUMP);
-    let mut left = graph.center().x - size.x / 2.0;
     if is_dynamic {
         size.x += dynamics_panel::WIDTH;
-        // The main part stays in the middle if there is enough space.
-        left = left.min(graph.right() - DISTANCE_TO_SIDE - size.x);
     }
     let bottom = graph.bottom() - DISTANCE_TO_BOTTOM;
-    Rect::from_min_size(pos2(left, bottom - size.y), size)
+    Rect::from_min_size(pos2(graph.center().x - size.x / 2.0, bottom - size.y), size)
+}
+
+/// The button on the right side of `panel` that makes the bands dynamic, or the
+/// small one that makes them static again.
+fn flap(panel: Rect, is_dynamic: bool) -> Rect {
+    let side = panel.with_min_y(panel.top() + BUMP).y_range().shrink(14.0);
+    let height = if is_dynamic { FLAP_WIDTH } else { side.span() };
+    Rect::from_min_size(pos2(panel.right(), side.min), vec2(FLAP_WIDTH, height))
+}
+
+/// The part of the graph that the box covers.
+pub fn covered(graph: Rect, is_dynamic: bool) -> Rect {
+    let area = area(graph, is_dynamic);
+    area.union(flap(area, is_dynamic))
 }
 
 impl App {
+    /// Whether the box has the part for the dynamics.
+    pub fn shows_dynamics(&mut self, ui: &Ui) -> bool {
+        let main = self.graph.selected.main();
+        // A band without a dynamic range is static. But while the user is changing
+        // the range, it may pass zero, and that shouldn't take its knob away.
+        let is_busy = ui.input(|input| {
+            input.pointer.any_down() || input.time_since_last_scroll() < WHEEL_PAUSE
+        });
+        let is_dynamic = self.graph.selected.is_dynamic(&self.params)
+            || main.is_some() && is_busy && self.shown_dynamics == main;
+        self.shown_dynamics = main.filter(|_| is_dynamic);
+        is_dynamic
+    }
+
     /// Shows the box while a band is selected.
-    pub fn band_panel(&mut self, ui: &mut Ui, graph: Rect, host: &GuiContext) {
+    pub fn band_panel(&mut self, ui: &mut Ui, graph: Rect, is_dynamic: bool, host: &GuiContext) {
+        let is_empty = !self.params.bands.iter().any(|band| band.used.value());
+        hint(ui, graph, is_empty);
+        let is_ghost = self.graph.needs_space();
+        let ghosting = fade::opacity(ui.ctx(), ui.scope_id().with("ghost"), is_ghost);
         let Some(main) = self.graph.selected.main() else {
-            if !self.params.bands.iter().any(|band| band.used.value()) {
-                hint(ui, graph);
-            }
             return;
         };
-        let is_dynamic = self.graph.selected.is_dynamic(&self.params);
         let area = area(graph, is_dynamic);
-        let is_ghost = self.graph.needs_space();
         // In a layer of its own, the box can let the mouse through to the graph.
         let layer = Area::new(ui.scope_id().with("band panel"))
             .fixed_pos(area.min)
             .constrain(false)
-            .fade_in(false)
             .interactable(!is_ghost);
         layer.show(ui.ctx(), |ui| {
-            if is_ghost {
-                ui.set_opacity(GHOST);
-            }
+            ui.multiply_opacity(lerp(1.0..=GHOST, ghosting));
+            self.dynamics_flap(ui, area, is_dynamic, host);
             // Keeps the mouse away from the graph behind the box.
             ui.allocate_rect(area, Sense::click_and_drag());
             draw::panel(ui.painter(), area, WIDTH, BUMP);
@@ -101,7 +128,7 @@ impl App {
             column(ui, left, |ui| self.filter(ui, main, host));
             let layout = Layout::left_to_right(Align::Max);
             ui.scope_builder(UiBuilder::new().max_rect(middle).layout(layout), |ui| {
-                self.knobs(ui, main, host)
+                self.knobs(ui, main, is_dynamic, host)
             });
             let mut action = None;
             column(ui, right, |ui| action = self.actions(ui, main, host));
@@ -120,6 +147,41 @@ impl App {
                 None => {}
             }
         });
+    }
+
+    /// The button that makes the bands dynamic, or static again.
+    fn dynamics_flap(&mut self, ui: &mut Ui, panel: Rect, is_dynamic: bool, host: &GuiContext) {
+        let area = flap(panel, is_dynamic);
+        let is_possible = is_dynamic || !self.graph.selected.with_gain(&self.params).is_empty();
+        let hint = if is_dynamic {
+            "Make static"
+        } else {
+            "Let the gain follow the sound"
+        };
+        let response = ui
+            .add_enabled_ui(is_possible, |ui| ui.allocate_rect(area, Sense::click()))
+            .inner
+            .on_hover_text(hint)
+            .on_disabled_hover_text("This filter has no gain that could follow the sound");
+        if response.clicked() {
+            let set = &mut self.editing.setter(host);
+            let selected = &self.graph.selected;
+            selected.make_dynamic(!is_dynamic, &self.params, set);
+            // This isn't a range that only passes zero.
+            self.shown_dynamics = None;
+        }
+        let color = match (is_possible, response.hovered()) {
+            (false, _) => theme::GRID_CENTER,
+            (true, false) => theme::DIM,
+            (true, true) => theme::CURVE,
+        };
+        let painter = ui.painter();
+        draw::flap(painter, area);
+        if is_dynamic {
+            icons::draw(painter, Icon::Cross, area.center(), color);
+        } else {
+            draw::vertical_text(painter, area.center(), "DYNAMICS", color);
+        }
     }
 
     /// The left side: what kind of filter this is.
@@ -143,8 +205,13 @@ impl App {
         });
     }
 
-    fn knobs(&mut self, ui: &mut Ui, main: usize, host: &GuiContext) {
+    fn knobs(&mut self, ui: &mut Ui, main: usize, is_dynamic: bool, host: &GuiContext) {
         let bands = self.graph.selected.bands(&self.params);
+        let dynamic = if is_dynamic {
+            self.graph.selected.in_dynamics_panel(&self.params)
+        } else {
+            Vec::new()
+        };
         let set = &mut self.editing.setter(host);
         let color = color(main, &bands);
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -161,9 +228,13 @@ impl App {
         let (any, with) = those_with(&bands, Shape::uses_gain);
         ui.add_enabled_ui(any, |ui| {
             let gains = each(&with, |band| &band.gain);
-            let ranges = each(&with, |band| &band.dynamics.range);
-            let shift = self.shared.activity[index_of(with[0], &self.params)].shift();
-            gain_knob(ui, set, &gains, &ranges, shift, color, large);
+            if let Some(shown) = dynamic.first() {
+                let ranges = each(&dynamic, |band| &band.dynamics.range);
+                let shift = self.shared.activity[index_of(shown, &self.params)].shift();
+                gain_knob(ui, set, &gains, &ranges, shift, color, large);
+            } else {
+                knob(ui, set, &gains, Quantity::Gain, "Gain", color, large);
+            }
         });
         let (any, with) = those_with(&bands, Shape::uses_q);
         ui.add_enabled_ui(any, |ui| {
@@ -222,7 +293,13 @@ impl App {
 }
 
 /// Explains the graph while it is empty, where the spectrum rarely reaches.
-fn hint(ui: &Ui, graph: Rect) {
+fn hint(ui: &Ui, graph: Rect, is_empty: bool) {
+    let opacity = fade::opacity(ui.ctx(), ui.scope_id().with("hint"), is_empty);
+    if opacity == 0.0 {
+        return;
+    }
+    let mut painter = ui.painter().clone();
+    painter.multiply_opacity(opacity);
     let mut text = LayoutJob::simple(
         HINT.to_owned(),
         FontId::proportional(12.5),
@@ -230,9 +307,9 @@ fn hint(ui: &Ui, graph: Rect) {
         graph.width() - 40.0,
     );
     text.halign = Align::Center;
-    let text = ui.painter().layout_job(text);
+    let text = painter.layout_job(text);
     let place = graph.center_top() + vec2(0.0, 30.0);
-    ui.painter().galley(place, text, theme::DIM);
+    painter.galley(place, text, theme::DIM);
 }
 
 /// The number of the main band, and how many `others` are selected.

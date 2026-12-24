@@ -16,6 +16,7 @@ fn filter(shape: Shape, gain_db: f64) -> FilterSettings {
         frequency: 1_000.0,
         gain_db,
         q: 1.0,
+        scale: 1.0,
     }
 }
 
@@ -119,4 +120,47 @@ fn silence_becomes_exactly_silent() {
     band.process([1.0, 1.0]);
     let last = (0..48_000).map(|_| band.process([0.0, 0.0])).last();
     assert_eq!(last, Some([0.0, 0.0]));
+}
+
+/// The scale changes the poles and zeros of filters without a gain.
+#[test]
+fn moving_the_scale_does_not_click() {
+    let shapes = [
+        Shape::Bell,
+        Shape::LowCut,
+        Shape::HighCut,
+        Shape::Notch,
+        Shape::BandPass,
+        Shape::AllPass,
+    ];
+    for shape in shapes {
+        for q in [0.2, 1.0] {
+            let filter = |scale| FilterSettings {
+                q,
+                scale,
+                ..filter(shape, 6.0)
+            };
+            let mut band = Band::default();
+            band.set_sample_rate(SAMPLE_RATE);
+            let mut last = filter(0.0);
+            band.set_filter(last.design(SAMPLE_RATE), Placement::Stereo, false);
+            let output: Vec<f64> = (0..14_400)
+                .map(|n| {
+                    if n % 16 == 0 {
+                        // Rests at 0, 100 and 200 percent for a moment.
+                        let step = (n as f64 / 2_400.0).min(5.0);
+                        let next = filter((step / 2.0).floor() + (step % 2.0 - 1.0).max(0.0));
+                        let is_like = next.is_like(&last);
+                        band.set_filter(next.design(SAMPLE_RATE), Placement::Stereo, is_like);
+                        last = next;
+                    }
+                    band.process([(TAU * 300.0 * n as f64 / SAMPLE_RATE).sin(); 2])[0]
+                })
+                .collect();
+            // This is tiny for a smooth curve, even while its height changes.
+            let bend = |s: &[f64]| (s[3] - 3.0 * s[2] + 3.0 * s[1] - s[0]).abs();
+            let most = output.windows(4).map(bend).fold(0.0, f64::max);
+            assert!(most < 0.003, "{shape:?} with a Q of {q}: {most}");
+        }
+    }
 }

@@ -3,9 +3,10 @@
 
 //! Runs the bands on the audio, following the parameters.
 
-use pequliar_dsp::{BandSettings, Meter, Placement};
+use pequliar_dsp::{Meter, MovedBand, Placement};
 
 use crate::{
+    auto_gain::{AllDynamics, Leveler, Wanted},
     follower::Follower,
     linear::{Linear, Moment},
     listen::Listener,
@@ -29,8 +30,8 @@ const RAMP_TIME: f64 = 0.01;
 pub struct Engine {
     sample_rate: f64,
     followers: [Follower; BAND_COUNT],
-    /// What each band does now, after its dynamics. `None` if it does nothing.
-    bands: [Option<BandSettings>; BAND_COUNT],
+    /// What each band does now. `None` if it does nothing.
+    bands: [Option<MovedBand>; BAND_COUNT],
     /// These run the bands one after another, without any delay.
     runners: [Runner; BAND_COUNT],
     /// Runs the bands instead of `runners` if the user wants linear phase.
@@ -40,6 +41,7 @@ pub struct Engine {
     wet: Ramp,
     /// 1 normally, -1 when the phase is inverted.
     polarity: Ramp,
+    leveler: Leveler,
     listener: Listener,
     meter: Meter,
 }
@@ -72,6 +74,7 @@ impl Default for Engine {
             },
             wet: Ramp::at(1.0),
             polarity: Ramp::at(1.0),
+            leveler: Leveler::new(48_000.0),
             listener: Listener::default(),
             meter: Meter::new(48_000.0),
         }
@@ -87,15 +90,19 @@ impl Engine {
         for follower in &mut self.followers {
             follower.set_sample_rate(sample_rate);
         }
+        self.leveler.set_sample_rate(sample_rate);
         self.listener.set_sample_rate(sample_rate);
         self.meter = Meter::new(sample_rate);
     }
 
     /// Forgets old audio and jumps straight to the current parameters.
-    pub fn reset(&mut self, params: &EqParams) {
+    pub fn reset(&mut self, params: &EqParams, shared: &Shared) {
         self.followers.iter_mut().for_each(Follower::reset);
-        self.follow(params, &[], &SILENCE);
+        self.follow(params, shared, &[], &SILENCE);
         self.finish_switch();
+        // Now the bands can be heard at once, and the auto gain has to know that.
+        self.follow(params, shared, &[], &SILENCE);
+        self.leveler.finish();
         self.switch.volume = Ramp::at(1.0);
         self.switch.silence = 0;
         self.wet.finish();
@@ -153,7 +160,7 @@ impl Engine {
         auxiliary: &Auxiliary,
     ) {
         let samples = frames.len() as u32;
-        self.follow(params, frames, auxiliary);
+        self.follow(params, shared, frames, auxiliary);
         for (follower, activity) in self.followers.iter().zip(&shared.activity) {
             follower.show(activity);
         }
@@ -163,7 +170,7 @@ impl Engine {
         // A bypassed EQ changes nothing, so then there is only the range.
         let band = match wanted.map(|wanted| wanted.source) {
             Some(Source::Band(index)) if !params.bypass.value() => {
-                self.bands[index].map(|settings| (index, settings))
+                self.bands[index].map(|band| (index, band.now()))
             }
             _ => None,
         };
@@ -178,6 +185,8 @@ impl Engine {
             self.meter.restart_integrated();
         }
 
+        let shown = shared.shown_auxiliary();
+        let auto_gain = wanted_auto_gain(params, shared);
         for (n, frame) in frames.iter_mut().enumerate() {
             let now = Moment {
                 input: *frame,
@@ -185,14 +194,22 @@ impl Engine {
                 gain: 10f64.powf(f64::from(params.output_gain.smoothed.next()) / 20.0)
                     * self.polarity.next(),
                 amount: self.wet.next(),
+                auto_gain: Some(auto_gain),
             };
             let Moment {
                 input,
                 wet,
                 gain,
                 amount,
+                ..
             } = self.run_bands(now);
+            self.leveler.measure(input, wet);
+            let gain = gain * self.leveler.next();
             shared.input.push(input.map(|sample| sample as f32));
+            if let Some(sound) = shown {
+                let sound = sound.pick(input, at(auxiliary, n));
+                shared.auxiliary.push(sound.map(|sample| sample as f32));
+            }
 
             let volume = self.switch.volume();
             for ((output, dry), wet) in frame.iter_mut().zip(input).zip(wet) {
@@ -220,6 +237,7 @@ impl Engine {
             shared.add_peak(output);
         }
         shared.set_readings(self.meter.readings());
+        shared.set_auto_gain(self.leveler.shown());
     }
 
     #[inline]
@@ -236,14 +254,24 @@ impl Engine {
 
     /// Brings everything up to date with the parameters and with the sound that
     /// is about to be processed.
-    fn follow(&mut self, params: &EqParams, frames: &[[f64; 2]], auxiliary: &Auxiliary) {
+    fn follow(
+        &mut self,
+        params: &EqParams,
+        shared: &Shared,
+        frames: &[[f64; 2]],
+        auxiliary: &Auxiliary,
+    ) {
         let samples = frames.len() as u32;
         let mut heard = [[0.0; 2]; BLOCK_SIZE];
         let heard = &mut heard[..frames.len()];
         let allows_dynamics = params.allows_dynamics();
+        let scale = params.advance_scale(samples);
+        let mut all_dynamics: AllDynamics = [None; BAND_COUNT];
         for (index, params) in params.bands.iter().enumerate() {
             // Advance unused bands too, so they are ready when switched on.
             let mut filter = params.advance(samples);
+            // This also scales what the dynamics do.
+            filter.scale = scale;
             let dynamics = params
                 .advance_dynamics(&filter, samples)
                 .filter(|_| params.is_active() && allows_dynamics);
@@ -253,19 +281,22 @@ impl Engine {
                     *heard = sound.pick(*frame, at(auxiliary, n));
                 }
             }
-            filter.gain_db += self.followers[index].follow(dynamics.as_ref(), heard);
-            self.bands[index] = params
-                .is_active()
-                .then(|| (filter, params.placement.value().into()));
+            let shift_db = self.followers[index].follow(dynamics.as_ref(), heard);
+            self.bands[index] = params.is_active().then(|| MovedBand {
+                settings: (filter, params.placement.value().into()),
+                shift_db,
+            });
+            all_dynamics[index] = dynamics;
         }
         match &mut self.linear {
             Some(linear) => linear.set_bands(self.bands.iter().flatten().copied()),
             None => {
                 for (runner, band) in self.runners.iter_mut().zip(self.bands) {
-                    runner.follow(band, self.sample_rate);
+                    runner.follow(band.map(|band| band.now()), self.sample_rate);
                 }
             }
         }
+        self.level(params, shared, &all_dynamics, frames.len());
 
         let step = 1.0 / (RAMP_TIME * self.sample_rate);
         self.wet.set_target(f64::from(!params.bypass.value()), step);
@@ -275,6 +306,34 @@ impl Engine {
             1.0
         };
         self.polarity.set_target(polarity, 2.0 * step);
+    }
+
+    /// Lets the auto gain follow the bands.
+    fn level(
+        &mut self,
+        params: &EqParams,
+        shared: &Shared,
+        dynamics: &AllDynamics,
+        samples: usize,
+    ) {
+        let (leveler, input) = (&mut self.leveler, &shared.input);
+        if shared.take_version_copied() {
+            leveler.copy_version();
+        }
+        let wanted = wanted_auto_gain(params, shared);
+        match &self.linear {
+            // The bands need a while until they can be heard, and the gain has to
+            // change together with them.
+            Some(linear) => {
+                let heard = linear.heard().auto_gain.unwrap_or(wanted);
+                let dynamics = (heard.is_b == wanted.is_b).then_some(dynamics);
+                leveler.follow(heard, linear.heard_bands(), dynamics, input, samples);
+            }
+            None => {
+                let bands = self.bands.iter().flatten();
+                leveler.follow(wanted, bands, Some(dynamics), input, samples);
+            }
+        }
     }
 
     /// Fades the sound out, changes to the new way, and fades back in.
@@ -302,7 +361,7 @@ impl Engine {
             }
             None => {
                 for (runner, band) in self.runners.iter_mut().zip(self.bands) {
-                    runner.follow(band, self.sample_rate);
+                    runner.follow(band.map(|band| band.now()), self.sample_rate);
                     runner.reset();
                 }
             }
@@ -320,6 +379,13 @@ impl Switch {
 /// What all auxiliary inputs play at one moment of the block.
 fn at(auxiliary: &Auxiliary, n: usize) -> [[f64; 2]; AUXILIARY_COUNT] {
     std::array::from_fn(|input| auxiliary[input][n])
+}
+
+fn wanted_auto_gain(params: &EqParams, shared: &Shared) -> Wanted {
+    Wanted {
+        is_on: params.auto_gain.value(),
+        is_b: shared.is_b_active(),
+    }
 }
 
 /// Lets the user hear a part of a stereo signal on both sides.
@@ -340,7 +406,9 @@ mod tests {
     use nice_plug::params::{InternalParamMut, Params};
 
     use super::*;
-    use crate::params::{DynamicsParams, FilterLength, Phase, PlacementChoice, Sound};
+    use crate::params::{
+        DetectorRange, DynamicsParams, FilterLength, Phase, PlacementChoice, ShapeChoice, Sound,
+    };
 
     const SAMPLE_RATE: f64 = 48_000.0;
 
@@ -379,7 +447,7 @@ mod tests {
         engine.set_sample_rate(SAMPLE_RATE);
         let linear = params.linear_length();
         engine.set_linear(linear.map(|length| Box::new(Linear::new(length, SAMPLE_RATE))));
-        engine.reset(params);
+        engine.reset(params, &Shared::default());
         engine
     }
 
@@ -391,14 +459,24 @@ mod tests {
         samples: usize,
         input: impl Fn(usize) -> (f64, f64),
     ) -> Vec<f64> {
-        let shared = Shared::default();
+        run_with(&Shared::default(), engine, params, samples, input)
+    }
+
+    /// The same, but this can go on with the sound that came before.
+    fn run_with(
+        shared: &Shared,
+        engine: &mut Engine,
+        params: &EqParams,
+        samples: usize,
+        input: impl Fn(usize) -> (f64, f64),
+    ) -> Vec<f64> {
         let mut output = Vec::new();
         for start in (0..samples).step_by(BLOCK_SIZE) {
             let sound: [_; BLOCK_SIZE] = std::array::from_fn(|n| input(start + n));
             let mut frames = sound.map(|(sample, _)| [sample; 2]);
             let mut auxiliary = SILENCE;
             auxiliary[1] = sound.map(|(_, sample)| [0.0, sample]);
-            engine.process(params, &shared, &mut frames, &auxiliary);
+            engine.process(params, shared, &mut frames, &auxiliary);
             output.extend(frames.map(|[left, _]| left));
         }
         output
@@ -470,6 +548,56 @@ mod tests {
     }
 
     #[test]
+    fn the_full_range_takes_the_other_track_as_it_is() {
+        use {DetectorRange::*, PlacementChoice::*};
+        let params = params();
+        let band = &params.bands[0];
+        // This filter has nothing to do with the sound at 1 kHz.
+        set(&band.shape, ShapeChoice::HighShelf);
+        set(&band.frequency, 10_000.0);
+        set(&band.gain, 6.0);
+        let dynamics = make_dynamic(&params, -9.0);
+        set(&dynamics.sound, Sound::Channels56);
+        for (range, placement, shift) in [
+            (Band, Stereo, 0.0),
+            (Full, Stereo, -9.0),
+            // The left channel of the other track is silent.
+            (Full, Left, -9.0),
+        ] {
+            set(&dynamics.detector_range, range);
+            set(&band.placement, placement);
+            let mut engine = engine(&params);
+            let loud = sine(-10.0);
+            run(&mut engine, &params, 48_000, |n| (0.0, loud(n)));
+            let moved = engine.bands[0].unwrap().shift_db;
+            assert!(
+                (moved - shift).abs() < 0.1,
+                "{moved} dB with {range:?}, {placement:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_scale_multiplies_what_a_band_does() {
+        for linear in [false, true] {
+            // A gain of 6 dB, and up to 2 dB less for loud sounds.
+            for (scale, gain) in [(0.0, 0.0), (50.0, 2.0), (100.0, 4.0), (200.0, 8.0)] {
+                let params = params();
+                set(&params.bands[0].gain, 6.0);
+                make_dynamic(&params, -2.0);
+                set(&params.scale, scale);
+                if linear {
+                    use_linear_phase(&params, FilterLength::Samples4096);
+                }
+                let sound = sine(-10.0);
+                let output = run(&mut engine(&params), &params, 96_000, |n| (sound(n), 0.0));
+                let measured = level_db(&output) + 10.0;
+                assert!((measured - gain).abs() < 0.1, "{measured} dB at {scale} %");
+            }
+        }
+    }
+
+    #[test]
     fn dynamics_can_be_turned_off() {
         let params = params();
         let dynamics = make_dynamic(&params, -9.0);
@@ -501,6 +629,130 @@ mod tests {
                 assert!((output - expected).abs() < 1e-9, "{output} at {n}");
             }
         }
+    }
+
+    #[test]
+    fn auto_gain_keeps_the_level() {
+        for (linear, is_dynamic) in [(false, false), (true, false), (false, true), (true, true)] {
+            let params = params();
+            set(&params.auto_gain, true);
+            set(&params.bands[0].gain, 12.0);
+            if is_dynamic {
+                make_dynamic(&params, -9.0);
+            }
+            if linear {
+                use_linear_phase(&params, FilterLength::Samples4096);
+            }
+            let sound = sine(-10.0);
+            let mut engine = engine(&params);
+            // The output gain still works.
+            for (output_gain, bypass, wanted) in
+                [(0.0, false, -10.0), (6.0, false, -4.0), (6.0, true, -10.0)]
+            {
+                set(&params.output_gain, output_gain);
+                set(&params.bypass, bypass);
+                let output = run(&mut engine, &params, 96_000, |n| (sound(n), 0.0));
+                let level = level_db(&output);
+                assert!(
+                    (level - wanted).abs() < 0.2,
+                    "{level} dB, not {wanted}, linear: {linear}, dynamic: {is_dynamic}"
+                );
+            }
+        }
+    }
+
+    /// Turning a deep cut on and off also moves the auto gain far. At the wrong
+    /// moment, that would make a loud bang.
+    #[test]
+    fn auto_gain_does_not_bang() {
+        for linear in [false, true] {
+            let params = params();
+            set(&params.auto_gain, true);
+            set(&params.bands[0].gain, -24.0);
+            if linear {
+                use_linear_phase(&params, FilterLength::Samples4096);
+            }
+            let mut engine = engine(&params);
+            let sound = sine(0.0);
+            run(&mut engine, &params, 48_000, |n| (sound(n), 0.0));
+            for on in [false, true, false, true] {
+                set(&params.bands[0].on, on);
+                let output = run(&mut engine, &params, 48_000, |n| (sound(n), 0.0));
+                let loudest = output.iter().fold(0.0, |most: f64, x| most.max(x.abs()));
+                assert!(loudest < 1.25, "{loudest}, linear: {linear}, on: {on}");
+                assert!(level_db(&output).abs() < 0.1);
+            }
+        }
+    }
+
+    /// Switching between A and B should never change the loudness, not even for a
+    /// moment while the auto gain gets to know the other version.
+    #[test]
+    fn auto_gain_knows_both_versions() {
+        for linear in [false, true] {
+            let params = params();
+            set(&params.auto_gain, true);
+            // One version takes 9 dB away from the sound, the other one adds 6.
+            let choose = |is_b: bool| {
+                make_dynamic(&params, if is_b { 6.0 } else { -9.0 });
+            };
+            choose(false);
+            if linear {
+                use_linear_phase(&params, FilterLength::Samples4096);
+            }
+            let (shared, mut engine) = (Shared::default(), engine(&params));
+            let sound = sine(-10.0);
+            let mut play =
+                |samples| run_with(&shared, &mut engine, &params, samples, |n| (sound(n), 0.0));
+            play(96_000);
+            for (turn, is_b) in [true, false, true, false].into_iter().enumerate() {
+                shared.set_b_active(is_b);
+                choose(is_b);
+                let output = play(24_000);
+                for (n, part) in output.chunks(480).enumerate() {
+                    let level = part.iter().fold(0.0, |most: f64, x| most.max(x.abs()));
+                    let wrong = 20.0 * level.log10() + 10.0;
+                    // The gain falls within a few milliseconds. The very first time, it
+                    // also needs a moment to find out what the other version does.
+                    let delay = if linear { 7 } else { 0 };
+                    let is_known = n >= delay + if turn == 0 { 4 } else { 2 };
+                    // Getting louder takes a while, so that nothing bangs.
+                    let is_settled = n >= 20;
+                    assert!(
+                        (wrong < 1.0 || !is_known) && (wrong > -1.0 || !is_settled),
+                        "{wrong} dB after {} ms, turn: {turn}, linear: {linear}",
+                        n * 10
+                    );
+                }
+                play(48_000);
+            }
+        }
+    }
+
+    /// While the auto gain is off in one version, the sound can change. Back in the
+    /// other version, the gain should be right for that.
+    #[test]
+    fn auto_gain_listens_while_only_the_other_version_uses_it() {
+        let params = params();
+        set(&params.auto_gain, true);
+        set(&params.bands[0].gain, 12.0);
+        let (shared, mut engine) = (Shared::default(), engine(&params));
+        // The band doesn't change 100 Hz.
+        let low = |n: usize| 0.3 * (TAU * 100.0 * n as f64 / SAMPLE_RATE).sin();
+        run_with(&shared, &mut engine, &params, 480_000, |n| (low(n), 0.0));
+        assert!(engine.leveler.shown().unwrap().abs() < 0.5);
+
+        shared.set_b_active(true);
+        set(&params.auto_gain, false);
+        let sound = sine(-10.0);
+        let output = run_with(&shared, &mut engine, &params, 960_000, |n| (sound(n), 0.0));
+        assert!((level_db(&output) - 2.0).abs() < 0.1);
+        assert_eq!(engine.leveler.shown(), None);
+
+        shared.set_b_active(false);
+        set(&params.auto_gain, true);
+        let output = run_with(&shared, &mut engine, &params, 9_600, |n| (sound(n), 0.0));
+        assert!((level_db(&output) + 10.0).abs() < 0.3);
     }
 
     #[test]

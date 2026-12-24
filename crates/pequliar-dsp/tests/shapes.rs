@@ -86,6 +86,7 @@ fn settings(shape: Shape, slope: Slope, frequency: f64, gain_db: f64, q: f64) ->
         frequency,
         gain_db,
         q,
+        scale: 1.0,
     }
 }
 
@@ -273,6 +274,7 @@ fn all_pass_phase_is_right_and_never_jumps() {
                 frequency,
                 gain_db: 0.0,
                 q,
+                scale: 1.0,
             };
             let cascade = settings.design(sample_rate);
             let phase = |frequency| cascade.all_pass_phase_at(sample_rate, frequency);
@@ -290,6 +292,113 @@ fn all_pass_phase_is_right_and_never_jumps() {
             assert!(steps[0].abs() < 1e-6);
             // Always further down, so it never starts again after a full turn.
             assert!(steps.is_sorted_by(|before, after| after <= before));
+        }
+    }
+}
+
+fn scaled(shape: Shape, slope: Slope, q: f64, scale: f64) -> FilterSettings {
+    FilterSettings {
+        scale,
+        ..settings(shape, slope, 1_000.0, 6.0, q)
+    }
+}
+
+const WITHOUT_GAIN: [Shape; 4] = [Shape::LowCut, Shape::HighCut, Shape::Notch, Shape::BandPass];
+
+#[test]
+fn the_scale_multiplies_the_gain() {
+    for shape in SHAPES.into_iter().filter(|shape| shape.uses_gain()) {
+        for scale in [0.0, 0.5, 2.0] {
+            let multiplied = settings(shape, Slope::Db24, 1_000.0, 6.0 * scale, 2.0);
+            let measured = measure_db(
+                &scaled(shape, Slope::Db24, 2.0, scale),
+                48_000.0,
+                &FREQUENCIES,
+            );
+            let expected = measure_db(&multiplied, 48_000.0, &FREQUENCIES);
+            for (measured, expected) in measured.into_iter().zip(expected) {
+                assert!((measured - expected).abs() < 1e-6, "{shape:?} x {scale}");
+            }
+        }
+    }
+}
+
+/// These have no gain, so the scale changes how steep they are.
+#[test]
+fn the_scale_multiplies_the_slope_of_cuts_and_notches() {
+    for shape in WITHOUT_GAIN {
+        for (slope, scale, same_as) in [
+            (Slope::Db24, 0.5, Slope::Db12),
+            (Slope::Db96, 0.25, Slope::Db24),
+            (Slope::Db12, 2.0, Slope::Db24),
+            (Slope::Db24, 1.5, Slope::Db36),
+            // Nothing is steeper than this.
+            (Slope::Db72, 2.0, Slope::Db96),
+        ] {
+            // Wide and narrow ones group their poles in different ways.
+            for q in [0.3, 1.0] {
+                let has_q = matches!(shape, Shape::Notch | Shape::BandPass);
+                let q = if has_q { q } else { 1.0 };
+                let scaled = measure_db(&scaled(shape, slope, q, scale), 48_000.0, &FREQUENCIES);
+                let expected = settings(shape, same_as, 1_000.0, 0.0, q);
+                let expected = measure_db(&expected, 48_000.0, &FREQUENCIES);
+                for (scaled, expected) in scaled.into_iter().zip(expected) {
+                    let distance = scaled.max(-60.0) - expected.max(-60.0);
+                    assert!(
+                        distance.abs() < 0.7,
+                        "{shape:?} {slope:?} x {scale}, Q {q}: {scaled} instead of {expected}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn more_scale_removes_more() {
+    for shape in WITHOUT_GAIN {
+        for slope in [Slope::Db6, Slope::Db12, Slope::Db36] {
+            // Below -100 dB, only rounding errors are left.
+            let level = |scale, frequency| {
+                let filter = scaled(shape, slope, 1.0, scale).design(48_000.0);
+                filter.gain_db_at(48_000.0, frequency).max(-100.0)
+            };
+            // Only far from the corner. Next to a steeper slope, more is left.
+            for frequency in FREQUENCIES.into_iter().filter(|f| level(1.0, *f) < -20.0) {
+                assert_eq!(level(0.0, frequency), 0.0);
+                for step in 1..=40 {
+                    let scale = 0.05 * f64::from(step);
+                    let (less, more) = (level(scale - 0.05, frequency), level(scale, frequency));
+                    // While one pole takes over from another, it can stand still, but
+                    // for rounding in the digital filter.
+                    assert!(
+                        more <= less + 0.3,
+                        "{shape:?} {slope:?} x {scale} at {frequency} Hz: {more} after {less}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_scale_of_an_all_pass_changes_only_the_phase() {
+    for slope in SLOPES {
+        for scale in [0.1, 0.5, 2.0] {
+            let filter = scaled(Shape::AllPass, slope, 1.0, scale);
+            for level in measure_db(&filter, 48_000.0, &FREQUENCIES) {
+                assert!(level.abs() < 0.01, "{slope:?} x {scale}: {level} dB");
+            }
+            // Far from the centre, the phase follows the scale.
+            let phase = |scale| {
+                let filter = scaled(Shape::AllPass, slope, 1.0, scale);
+                filter.design(48_000.0).all_pass_phase_at(48_000.0, 20.0)
+            };
+            let ratio = phase(scale) / phase(1.0);
+            assert!(
+                (ratio / scale - 1.0).abs() < 0.02,
+                "{slope:?} x {scale}: {ratio}"
+            );
         }
     }
 }

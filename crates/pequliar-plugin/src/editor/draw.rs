@@ -6,8 +6,8 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use egui::{
-    Align, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2,
-    pos2, text::LayoutJob, vec2,
+    Align, Align2, Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke,
+    StrokeKind, Vec2, epaint::TextShape, pos2, text::LayoutJob, vec2,
 };
 use pequliar_dsp::{Cascade, FrequencyRange, Placement, Shape as FilterShape};
 
@@ -48,6 +48,7 @@ impl DrawnBand {
         let with_shift = |shift: f32| {
             let mut filter = band.target();
             filter.gain_db += f64::from(shift);
+            filter.scale = f64::from(scale.strength);
             filter.design(scale.sample_rate)
         };
         Self {
@@ -71,10 +72,52 @@ impl DrawnBand {
     }
 }
 
-pub fn background(painter: &Painter, scale: &Scale) {
-    painter.rect_filled(scale.area, 6.0, theme::GRAPH);
+/// `tab` is the button that shows the meter. It can cover the lower right corner.
+pub fn background(painter: &Painter, scale: &Scale, tab: Rect) {
+    painter.rect_filled(scale.area, 0.0, Color32::BLACK);
+    glow(painter, scale);
     silent_part(painter, scale);
-    grid(painter, scale);
+    grid(painter, scale, tab);
+}
+
+/// Lights up the middle of the 0 dB line. Towards the edges, the light fades to
+/// nothing.
+fn glow(painter: &Painter, scale: &Scale) {
+    /// The graph is cut into this many pieces in each direction, and the color
+    /// changes evenly within each.
+    const PIECES: u32 = 24;
+    /// Up to this share of the way to the edge, the light has its full strength.
+    const FULL: f32 = 0.25;
+
+    let area = scale.area;
+    let center = pos2(area.center().x, scale.middle);
+    let mut mesh = Mesh::default();
+    for row in 0..=PIECES {
+        for column in 0..=PIECES {
+            let share = vec2(column as f32, row as f32) / PIECES as f32;
+            let position = area.lerp_inside(share);
+            let to_edge = vec2(
+                area.width() / 2.0,
+                if position.y < center.y {
+                    center.y - area.top()
+                } else {
+                    area.bottom() - center.y
+                },
+            );
+            let distance = ((position - center) / to_edge).length();
+            let faded = ((distance - FULL) / (1.0 - FULL)).clamp(0.0, 1.0);
+            // Starts and ends slowly, so no edge is visible.
+            let strength = (faded * PI).cos() / 2.0 + 0.5;
+            mesh.colored_vertex(position, theme::GRAPH.gamma_multiply(strength));
+            if row > 0 && column > 0 {
+                let here = mesh.vertices.len() as u32 - 1;
+                let above = here - PIECES - 1;
+                mesh.add_triangle(above - 1, above, here - 1);
+                mesh.add_triangle(above, here - 1, here);
+            }
+        }
+    }
+    painter.add(Shape::mesh(mesh));
 }
 
 /// Darkens the frequencies that the sample rate of the audio leaves out.
@@ -98,16 +141,23 @@ fn silent_part(painter: &Painter, scale: &Scale) {
         }
         let font = FontId::proportional(11.0);
         let text = painter.layout(text, font, theme::DIM, area.width() - 12.0);
-        painter.galley(area.min + vec2(6.0, 10.0), text, theme::DIM);
+        let corner = pos2(area.left() + 6.0, scale.top + 10.0);
+        painter.galley(corner, text, theme::DIM);
     }
 }
 
-fn grid(painter: &Painter, scale: &Scale) {
+fn grid(painter: &Painter, scale: &Scale, tab: Rect) {
     let area = scale.area;
     let label = |position: Pos2, align: Align2, text: String, size: f32, color: Color32| {
         painter.text(position, align, text, FontId::proportional(size), color);
     };
 
+    // Beside the tab there is only half as much space for a frequency.
+    let name_bottom = |x: f32| {
+        let is_covered = tab.x_range().expand(12.0).contains(x) && tab.intersects(area);
+        let bottom = if is_covered { tab.top() } else { area.bottom() };
+        bottom - 3.0
+    };
     for decade in [10.0, 100.0, 1_000.0, 10_000.0, 100_000.0] {
         for step in 1..10 {
             let frequency = decade * step as f32;
@@ -123,7 +173,7 @@ fn grid(painter: &Painter, scale: &Scale) {
                     format!("{frequency}")
                 };
                 label(
-                    pos2(x, area.bottom() - 3.0),
+                    pos2(x, name_bottom(x)),
                     Align2::CENTER_BOTTOM,
                     text,
                     12.5,
@@ -135,8 +185,9 @@ fn grid(painter: &Painter, scale: &Scale) {
 
     let step = scale.gain_range / 3.0;
     // The frequencies need some space at the bottom.
-    let lowest = scale.gain_db(area.bottom() - 24.0) / step;
-    for line in lowest.ceil() as i32..=2 {
+    let lowest = scale.gain_db(name_bottom(area.right()) - 21.0) / step;
+    let highest = scale.gain_db(area.top()) / step;
+    for line in lowest.ceil() as i32..=highest as i32 {
         let gain = step * line as f32;
         let text = if line == 0 {
             "0".to_owned()
@@ -150,13 +201,15 @@ fn grid(painter: &Painter, scale: &Scale) {
             theme::GRID
         };
         painter.hline(area.x_range(), y, Stroke::new(1.0, color));
-        label(
-            pos2(area.right() - 4.0, y - 1.0),
-            Align2::RIGHT_BOTTOM,
-            text,
-            10.0,
-            theme::CURVE,
-        );
+        // Farther up are the buttons at the top of the window.
+        let (y, align) = if y > scale.top + 1.0 {
+            (y - 1.0, Align2::RIGHT_BOTTOM)
+        } else if y > scale.top - 1.0 {
+            (y + 1.0, Align2::RIGHT_TOP)
+        } else {
+            continue;
+        };
+        label(pos2(area.right() - 4.0, y), align, text, 10.0, theme::CURVE);
     }
 }
 
@@ -187,8 +240,8 @@ fn draw_spectrum(
             let to = scale.frequency(x + STEP / 2.0);
             let level = spectrum.level_between(from / sample_rate, to / sample_rate);
             let tilted = level + settings.tilt * (scale.frequency(x) / 1_000.0).log2();
-            let share = (-tilted / settings.range).clamp(0.0, 1.05);
-            pos2(x, area.top() + share * area.height())
+            let y = scale.top - tilted / settings.range * (area.bottom() - scale.top);
+            pos2(x, y.clamp(area.top(), area.bottom() + 10.0))
         })
         .collect();
     fill_to(painter, &points, area.bottom(), color.gamma_multiply(fill));
@@ -453,6 +506,10 @@ pub fn values(painter: &Painter, scale: &Scale, band: &BandParams, is_linear: bo
     let mut text = format!("{}\n{}", band.shape, band.frequency);
     if shape.uses_gain() {
         text += &format!("\n{}", band.gain);
+        if scale.strength != 1.0 {
+            let scaled = band.gain.value() * scale.strength;
+            text += &format!("\nScaled {scaled:.2} dB");
+        }
     }
     if band.is_dynamic() {
         text += &format!("\nRange {}", band.dynamics.range);
@@ -470,7 +527,7 @@ pub fn values(painter: &Painter, scale: &Scale, band: &BandParams, is_linear: bo
 
     let handle = scale.handle(band);
     let size = galley.size() + vec2(16.0, 10.0);
-    let above = handle.y - scale.area.top() > size.y + 24.0;
+    let above = handle.y - scale.top > size.y + 24.0;
     let y = if above {
         handle.y - 18.0 - size.y
     } else {
@@ -495,7 +552,7 @@ fn label(painter: &Painter, scale: &Scale, x: f32, text: String) {
     let size = text.size() + vec2(12.0, 6.0);
     let middles = scale.area.x_range().shrink(size.x / 2.0 + 4.0);
     let x = middles.clamp(x);
-    let area = Rect::from_center_size(pos2(x, scale.area.top() + 16.0), size);
+    let area = Rect::from_center_size(pos2(x, scale.top + 16.0), size);
     painter.rect_filled(area, 4.0, theme::PANEL);
     painter.galley(area.min + vec2(6.0, 3.0), text, theme::TEXT);
 }
@@ -519,7 +576,7 @@ pub fn selection_box(painter: &Painter, area: Rect) {
 
 /// Makes it impossible to miss that the EQ does nothing.
 pub fn bypassed(painter: &Painter, area: Rect) {
-    painter.rect_filled(area, 6.0, theme::GRAPH.gamma_multiply(0.7));
+    painter.rect_filled(area, 0.0, Color32::BLACK.gamma_multiply(0.7));
     let text = painter.layout_no_wrap(
         "BYPASSED".to_owned(),
         FontId::proportional(44.0),
@@ -565,6 +622,27 @@ pub fn panel(painter: &Painter, area: Rect, main_width: f32, bump: f32) {
     let outline = top.into_iter().chain(bottom.into_iter().rev()).collect();
     let border = Stroke::new(1.0, theme::GRID_CENTER);
     painter.add(Shape::closed_line(outline, border));
+}
+
+/// The background of a button that sticks out of the right side of a panel.
+pub fn flap(painter: &Painter, area: Rect) {
+    let corners = CornerRadius {
+        ne: 6,
+        se: 6,
+        nw: 0,
+        sw: 0,
+    };
+    let border = Stroke::new(1.0, theme::GRID_CENTER);
+    let fill = theme::PANEL.gamma_multiply(0.95);
+    painter.rect(area, corners, fill, border, StrokeKind::Inside);
+}
+
+/// Text from top to bottom.
+pub fn vertical_text(painter: &Painter, center: Pos2, text: &str, color: Color32) {
+    let text = painter.layout_no_wrap(text.to_owned(), FontId::proportional(10.0), color);
+    let corner = center - text.size() / 2.0;
+    let text = TextShape::new(corner, text, color);
+    painter.add(text.with_angle_and_anchor(FRAC_PI_2, Align2::CENTER_CENTER));
 }
 
 /// Fills the space between a curve and a horizontal line.

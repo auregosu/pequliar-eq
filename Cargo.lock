@@ -1549,14 +1549,14 @@ dependencies = [
 
 [[package]]
 name = "pequliar-dsp"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "realfft",
 ]
 
 [[package]]
 name = "pequliar-plugin"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "egui",
  "keyboard-types",

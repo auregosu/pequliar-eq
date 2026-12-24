@@ -30,7 +30,7 @@ impl Section {
     }
 
     /// Mirrors the curve left to right, by swapping `s` for `1/s`.
-    fn mirrored(self) -> Self {
+    pub fn mirrored(self) -> Self {
         let flip = |[c0, c1, c2]: [f64; 3]| {
             if self.is_first_order() {
                 [c1, c0, 0.0]
@@ -143,7 +143,7 @@ pub(crate) fn notch(order: usize, q: f64, mut add: impl FnMut(Section)) {
 
 /// Solves `q·(s + 1/s) = root`. The two answers lie on either side of the
 /// centre, lower one first.
-fn fold(root: Complex, q: f64) -> [Complex; 2] {
+pub(crate) fn fold(root: Complex, q: f64) -> [Complex; 2] {
     let half = root.scaled(0.5 / q);
     let offset = half.squared().plus(Complex::new(-1.0, 0.0)).sqrt();
     let one = half.plus(offset);
@@ -160,18 +160,18 @@ fn fold(root: Complex, q: f64) -> [Complex; 2] {
 }
 
 /// The quadratic with roots at `root` and at its mirror image below the axis.
-fn from_root(root: Complex) -> [f64; 3] {
+pub(crate) fn from_root(root: Complex) -> [f64; 3] {
     [root.squared_size(), -2.0 * root.re, 1.0]
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Complex {
+pub(crate) struct Complex {
     re: f64,
     im: f64,
 }
 
 impl Complex {
-    fn new(re: f64, im: f64) -> Self {
+    pub fn new(re: f64, im: f64) -> Self {
         Self { re, im }
     }
 

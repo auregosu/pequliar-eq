@@ -9,7 +9,8 @@ use nice_plug::params::Param;
 
 use super::edit::Setter;
 use crate::params::{
-    BandParams, CurveChoice, DynamicsParams, PlacementChoice, ShapeChoice, SlopeChoice, Sound,
+    BandParams, CurveChoice, DetectorRange, DynamicsParams, PlacementChoice, ShapeChoice,
+    SlopeChoice, Sound,
 };
 
 /// The bands that were copied last. A DAW usually loads the plugin only once,
@@ -39,7 +40,7 @@ struct DynamicsCopy {
     attack: f32,
     release: f32,
     sound: Sound,
-    custom_range: bool,
+    detector_range: DetectorRange,
     trigger: [f32; 2],
 }
 
@@ -96,7 +97,7 @@ impl DynamicsCopy {
             attack: params.attack.value(),
             release: params.release.value(),
             sound: params.sound.value(),
-            custom_range: params.custom_range.value(),
+            detector_range: params.detector_range.value(),
             trigger: [params.trigger_low.value(), params.trigger_high.value()],
         }
     }
@@ -113,7 +114,7 @@ impl DynamicsCopy {
             attack: params.attack.default_plain_value(),
             release: params.release.default_plain_value(),
             sound: params.sound.default_plain_value(),
-            custom_range: params.custom_range.default_plain_value(),
+            detector_range: params.detector_range.default_plain_value(),
             trigger: [&params.trigger_low, &params.trigger_high]
                 .map(|end| end.default_plain_value()),
         }
@@ -129,7 +130,7 @@ impl DynamicsCopy {
         set.set(&params.attack, self.attack);
         set.set(&params.release, self.release);
         set.set(&params.sound, self.sound);
-        set.set(&params.custom_range, self.custom_range);
+        set.set(&params.detector_range, self.detector_range);
         set.set(&params.trigger_low, self.trigger[0]);
         set.set(&params.trigger_high, self.trigger[1]);
     }

@@ -30,6 +30,11 @@ impl Ramp {
         self.step = step;
     }
 
+    /// Reaches `target` after this many samples.
+    pub fn glide(&mut self, target: f64, samples: usize) {
+        self.set_target(target, (target - self.value).abs() / samples.max(1) as f64);
+    }
+
     pub fn next(&mut self) -> f64 {
         let distance = self.target - self.value;
         self.value += distance.clamp(-self.step, self.step);

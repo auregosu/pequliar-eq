@@ -18,6 +18,7 @@ fn settings(shape: Shape, slope: Slope, q: f64) -> FilterSettings {
         frequency: 1_000.0,
         gain_db: 12.0,
         q,
+        scale: 1.0,
     }
 }
 

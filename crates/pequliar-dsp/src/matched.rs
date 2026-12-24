@@ -47,10 +47,30 @@ fn poles_are_higher(section: &Section) -> bool {
     let (zeros, poles) = (num[0] / num[2], den[0] / den[2]);
     if (zeros / poles - 1.0).abs() < 1e-9 {
         // A bell has both at the centre. It is a cut if the poles are wider.
-        num[1] < den[1]
+        return num[1] < den[1];
+    }
+    // The same for a bell that isn't quite symmetric.
+    let [zeros_low, zeros_high] = corners(num);
+    let [poles_low, poles_high] = corners(den);
+    if zeros_low < poles_low && poles_high < zeros_high {
+        false
+    } else if poles_low < zeros_low && zeros_high < poles_high {
+        true
     } else {
         zeros < poles
     }
+}
+
+/// The frequencies of two real roots. Two complex ones have the same frequency.
+fn corners(polynomial: &[f64; 3]) -> [f64; 2] {
+    let squared_frequency = polynomial[0] / polynomial[2];
+    let damping = polynomial[1] / polynomial[2] / 2.0;
+    let spread = (damping * damping - squared_frequency).max(0.0).sqrt();
+    if spread == 0.0 {
+        return [squared_frequency.sqrt(); 2];
+    }
+    let high = damping + spread;
+    [squared_frequency / high, high]
 }
 
 fn match_directly(section: &Section, center: f64) -> Coefficients {
@@ -109,10 +129,13 @@ fn match_second_order(section: &Section, center: f64) -> Coefficients {
     let target = Target::new(section, center, a1, a2);
     let frequency = (squared_frequency.sqrt() * center).min(HIGHEST_CENTER);
 
-    let (b0, b1, b2) = if num[0] == 0.0 && num[1] == 0.0 {
-        // A low cut has two zeros at 0 Hz.
-        let gain = target.squared(frequency).sqrt() / (4.0 * (frequency / 2.0).sin().powi(2));
-        (gain, -2.0 * gain, gain)
+    let (b0, b1, b2) = if num[0] == 0.0 && num[1] < num[2] / 2.0 {
+        // A low cut has two zeros at 0 Hz, or one of them a little higher.
+        let zero = (-num[1] / num[2] * center).exp();
+        let sine = 4.0 * (frequency / 2.0).sin().powi(2);
+        let squared = sine * ((1.0 - zero).powi(2) + zero * sine);
+        let gain = (target.squared(frequency) / squared).sqrt();
+        (gain, -(1.0 + zero) * gain, zero * gain)
     } else if num[1] == 0.0 && num[2] != 0.0 {
         // A notch lets nothing through at the centre.
         let turn = -2.0 * center.min(PI).cos();

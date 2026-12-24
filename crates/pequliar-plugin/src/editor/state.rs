@@ -13,6 +13,7 @@ use super::{
     meter::Mode,
     spectrum::{Compared, Source},
 };
+use crate::params::Sound;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -22,6 +23,7 @@ pub struct UiState {
     pub gain_range: f32,
     pub analyzer: AnalyzerSettings,
     pub meter: Mode,
+    pub show_meter: bool,
     /// Which of the two versions, A or B, is playing.
     pub b_is_active: bool,
     /// The settings of the version that isn't playing.
@@ -33,8 +35,8 @@ pub struct UiState {
 pub struct AnalyzerSettings {
     pub show_input: bool,
     pub show_output: bool,
-    /// The same for the two spectra when they are parts of the sound, such as
-    /// mid and side.
+    /// The same for the two spectra when they aren't before and after, but for
+    /// example mid and side.
     pub show_parts: [bool; 2],
     /// The distance between the top and the bottom of the graph, in dB.
     pub range: f32,
@@ -45,6 +47,8 @@ pub struct AnalyzerSettings {
     pub window_size: usize,
     /// How fast the picture falls after a loud moment, in dB per second.
     pub fall_rate: f32,
+    /// What the user chose. If no band uses that sound any more, the graph shows the
+    /// usual spectrum until one does again.
     pub source: Source,
     pub chosen_rate: Option<ChosenRate>,
 }
@@ -66,11 +70,19 @@ impl AnalyzerSettings {
             .map_or(project_rate, |chosen| chosen.rate)
     }
 
-    /// Which of the two spectra to show.
-    pub fn shown(&mut self) -> [&mut bool; 2] {
-        match self.source.compared() {
+    /// What to show now, given the sounds that bands react to.
+    pub fn source(&self, auxiliary: &[Sound]) -> Source {
+        match self.source {
+            Source::Tracks(sound) if !auxiliary.contains(&sound) => Source::Full,
+            source => source,
+        }
+    }
+
+    /// Which of the two spectra of `source` to show.
+    pub fn shown(&mut self, source: Source) -> [&mut bool; 2] {
+        match source.compared() {
             Compared::BeforeAndAfter(_) => [&mut self.show_input, &mut self.show_output],
-            Compared::Two(..) => self.show_parts.each_mut(),
+            Compared::Two(..) | Compared::Tracks(_) => self.show_parts.each_mut(),
         }
     }
 }
@@ -82,6 +94,7 @@ impl Default for UiState {
             gain_range: 12.0,
             analyzer: Default::default(),
             meter: Default::default(),
+            show_meter: true,
             b_is_active: false,
             other_version: None,
         }
@@ -101,5 +114,36 @@ impl Default for AnalyzerSettings {
             source: Source::Full,
             chosen_rate: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nice_plug::params::persist::deserialize_field;
+
+    use super::*;
+
+    #[test]
+    fn old_projects_keep_the_other_settings() {
+        for old in ["Mid", "AuxiliaryAndTrack"] {
+            let saved =
+                format!(r#"{{"gain_range":6.0,"analyzer":{{"source":"{old}","range":60.0}}}}"#);
+            let state: UiState = deserialize_field(&saved).unwrap();
+            assert_eq!(state.analyzer.source, Source::Full);
+            assert_eq!((state.gain_range, state.analyzer.range), (6.0, 60.0));
+        }
+    }
+
+    #[test]
+    fn another_track_is_shown_while_a_band_reacts_to_it() {
+        let mut settings = AnalyzerSettings {
+            source: Source::Tracks(Sound::Channels34),
+            ..Default::default()
+        };
+        assert_eq!(settings.source(&[]), Source::Full);
+        assert_eq!(settings.source(&[Sound::Channel3]), Source::Full);
+        assert_eq!(settings.source(&[Sound::Channels34]), settings.source);
+        settings.source = Source::Left;
+        assert_eq!(settings.source(&[Sound::Channels34]), Source::Left);
     }
 }

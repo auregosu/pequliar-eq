@@ -7,6 +7,7 @@ use egui::{Color32, Context, CornerRadius, Stroke, Visuals};
 
 pub const BACKGROUND: Color32 = Color32::from_rgb(0x15, 0x17, 0x1c);
 pub const PANEL: Color32 = Color32::from_rgb(0x1e, 0x21, 0x28);
+/// The middle of the graph. It fades to black from there.
 pub const GRAPH: Color32 = Color32::from_rgb(0x0f, 0x11, 0x15);
 pub const GRID: Color32 = Color32::from_rgb(0x23, 0x27, 0x2f);
 pub const GRID_CENTER: Color32 = Color32::from_rgb(0x3a, 0x40, 0x4c);

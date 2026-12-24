@@ -19,7 +19,7 @@ use std::{collections::VecDeque, f64::consts::FRAC_PI_2, sync::Arc};
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex, num_complex::Complex};
 
 use crate::{
-    band::{BandSettings, Placement},
+    band::{BandSettings, MovedBand, Placement},
     biquad::half_sine,
     filter::Shape,
 };
@@ -63,8 +63,8 @@ pub struct LinearPhase {
     next: Filter,
     designer: Designer,
     /// The bands now, and at the end of the last few blocks.
-    bands: Vec<BandSettings>,
-    history: VecDeque<Vec<BandSettings>>,
+    bands: Vec<MovedBand>,
+    history: VecDeque<Vec<MovedBand>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -173,13 +173,19 @@ impl LinearPhase {
     }
 
     /// Changes the bands. The sound changes gradually, over one block.
-    pub fn set_bands(&mut self, bands: impl IntoIterator<Item = BandSettings>) {
+    pub fn set_bands(&mut self, bands: impl IntoIterator<Item = MovedBand>) {
         self.bands.clear();
         // Changing only the phase is just what this EQ can't do.
         let bands = bands
             .into_iter()
-            .filter(|(filter, _)| filter.shape != Shape::AllPass);
+            .filter(|band| band.settings.0.shape != Shape::AllPass);
         self.bands.extend(bands);
+    }
+
+    /// The bands that can be heard now, or that the sound is fading to. This is
+    /// later than [`Self::set_bands`].
+    pub fn heard_bands(&self) -> impl Iterator<Item = &MovedBand> {
+        self.filter.bands.iter()
     }
 
     /// Forgets all past audio and jumps straight to the current bands.
@@ -314,12 +320,8 @@ const RIGHT_TO_LEFT: usize = 2;
 const LEFT_TO_RIGHT: usize = 3;
 
 impl Paths {
-    fn of(bands: &[BandSettings]) -> Self {
-        let any = |wanted: &[Placement]| {
-            bands
-                .iter()
-                .any(|(_, placement)| wanted.contains(placement))
-        };
+    fn of(bands: &[MovedBand]) -> Self {
+        let any = |wanted: &[Placement]| bands.iter().any(|band| wanted.contains(&band.settings.1));
         if any(&[Placement::Mid, Placement::Side]) {
             Self::Mixed
         } else if any(&[Placement::Left, Placement::Right]) {
@@ -352,7 +354,7 @@ impl Paths {
 /// An impulse response for each path, ready to use.
 struct Filter {
     /// What it was made for.
-    bands: Vec<BandSettings>,
+    bands: Vec<MovedBand>,
     paths: Paths,
     /// The spectrum of each part of each response.
     responses: [Vec<Complex<f64>>; 4],
@@ -423,7 +425,7 @@ impl Designer {
         }
     }
 
-    fn start(&mut self, filter: &mut Filter, bands: &[BandSettings]) {
+    fn start(&mut self, filter: &mut Filter, bands: &[MovedBand]) {
         filter.bands.clear();
         filter.bands.extend_from_slice(bands);
         filter.paths = Paths::of(bands);
@@ -466,7 +468,7 @@ impl Designer {
         self.tasks_done += 1;
         let for_bands = filter.bands.len() * self.chunks();
         if number < for_bands {
-            let band = filter.bands[number / self.chunks()];
+            let band = filter.bands[number / self.chunks()].now();
             self.add_band(band, filter.paths, number % self.chunks());
             return;
         }

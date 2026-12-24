@@ -1,7 +1,8 @@
 // Copyright (C) 2026 Aureliusz Litwin
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Asks REAPER for the sample rate of the project and the channels of the track.
+//! Asks REAPER for the sample rate of the project, and for the name and the channels
+//! of the track.
 //!
 //! CLAP only tells a plugin at which rate it runs. That is the rate of the audio
 //! device, which can differ from the one in REAPER's project settings. It also
@@ -38,6 +39,8 @@ type GetSendInfo = unsafe extern "C" fn(
 ) -> f64;
 type GetReceiveName =
     unsafe extern "C" fn(track: *mut c_void, index: c_int, name: *mut c_char, size: c_int) -> bool;
+type GetTrackName =
+    unsafe extern "C" fn(track: *mut c_void, name: *mut c_char, size: c_int) -> bool;
 
 // What `clap_get_reaper_context` can return.
 const TRACK: c_int = 1;
@@ -47,9 +50,12 @@ const CHANNEL_COUNT: c_int = 5;
 /// The sends that arrive at a track.
 const RECEIVES: c_int = -1;
 
-/// The channels of the track that the plugin is on.
+/// The track that the plugin is on, and its channels.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Routing {
+    /// REAPER numbers the tracks that the user hasn't named. `None` for a plugin
+    /// on an item.
+    pub track_name: Option<String>,
     pub channel_count: usize,
     pub receives: Vec<Receive>,
 }
@@ -133,6 +139,7 @@ impl Daw {
             // A plugin on an item has no track, so nothing sends to it.
             let track = reaper.context(TRACK).filter(|track| !track.is_null());
             Some(Routing {
+                track_name: track.and_then(|track| reaper.track_name(track)),
                 channel_count,
                 receives: track
                     .and_then(|track| reaper.receives(track))
@@ -179,6 +186,15 @@ impl Reaper {
         }
     }
 
+    unsafe fn track_name(&self, track: *mut c_void) -> Option<String> {
+        // SAFETY: This is the type from REAPER's SDK, and `track` comes from REAPER
+        // just now.
+        unsafe {
+            let get_name: GetTrackName = self.function(c"GetTrackName")?;
+            read_name(|name, size| get_name(track, name, size))
+        }
+    }
+
     unsafe fn receives(&self, track: *mut c_void) -> Option<Vec<Receive>> {
         // SAFETY: These are the types from REAPER's SDK, and `track` comes from
         // REAPER just now.
@@ -189,20 +205,24 @@ impl Reaper {
             let receive = |index: c_int| {
                 let get = |name: &CStr| get_info(track, RECEIVES, index, name.as_ptr()) as i32;
                 let channels = received_channels(get(c"I_SRCCHAN"), get(c"I_DSTCHAN"))?;
-                let mut name = [0; 256];
-                let size = name.len() as c_int;
-                let has_name = get_name(track, index, name.as_mut_ptr().cast(), size);
-                let name = CStr::from_bytes_until_nul(&name)
-                    .ok()
-                    .filter(|_| has_name)?;
                 Some(Receive {
                     channels,
-                    name: name.to_string_lossy().into_owned(),
+                    name: read_name(|name, size| get_name(track, index, name, size))?,
                 })
             };
             Some((0..count(track, RECEIVES)).filter_map(receive).collect())
         }
     }
+}
+
+/// Gives `write` some space for a name, and reads what it writes there. `None` if
+/// there is no name.
+fn read_name(write: impl FnOnce(*mut c_char, c_int) -> bool) -> Option<String> {
+    let mut name = [0; 256];
+    let is_written = write(name.as_mut_ptr().cast(), name.len() as c_int);
+    let name = CStr::from_bytes_until_nul(&name).ok()?;
+    let name = name.to_string_lossy().into_owned();
+    (is_written && !name.is_empty()).then_some(name)
 }
 
 /// Reads `I_SRCCHAN` and `I_DSTCHAN` of a send. `None` if it carries no audio.
@@ -250,6 +270,7 @@ mod tests {
             name: name.to_owned(),
         };
         let routing = Routing {
+            track_name: Some("Bass".to_owned()),
             channel_count: 6,
             receives: vec![
                 receive(3..=4, "Kick"),

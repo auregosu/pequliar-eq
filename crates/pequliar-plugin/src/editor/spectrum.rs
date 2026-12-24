@@ -9,7 +9,7 @@ use realfft::{RealFftPlanner, RealToComplex, num_complex::Complex};
 use serde::{Deserialize, Serialize};
 
 use super::state::AnalyzerSettings;
-use crate::shared::Tap;
+use crate::{params::Sound, shared::Tap};
 
 /// Quieter than anything that can be shown.
 const SILENCE_DB: f32 = -200.0;
@@ -32,13 +32,16 @@ const SIDE: Parts = &[[0.5, -0.5]];
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Source {
     #[default]
+    // These were choices of their own in older versions.
+    #[serde(alias = "Mid", alias = "AuxiliaryAndTrack")]
     Full,
     Left,
     Right,
-    Mid,
     Side,
     LeftAndRight,
     MidAndSide,
+    /// Another track, which plays this sound, and the track of the plugin.
+    Tracks(Sound),
 }
 
 pub enum Compared {
@@ -46,49 +49,30 @@ pub enum Compared {
     BeforeAndAfter(Parts),
     /// Two parts of the sound after the EQ.
     Two(Parts, Parts),
+    /// Another track, and this one after the EQ.
+    Tracks(Parts),
 }
 
 impl Source {
-    pub const ALL: [Self; 7] = [
+    /// The choices that only need the track itself.
+    pub const OWN: [Self; 6] = [
         Self::Full,
         Self::Left,
         Self::Right,
-        Self::Mid,
         Self::Side,
         Self::LeftAndRight,
         Self::MidAndSide,
     ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Full => "Full",
-            Self::Left => "Left",
-            Self::Right => "Right",
-            Self::Mid => "Mid",
-            Self::Side => "Side",
-            Self::LeftAndRight => "Left + Right",
-            Self::MidAndSide => "Mid + Side",
-        }
-    }
-
-    /// The names of the two spectra.
-    pub fn spectrum_names(self) -> [&'static str; 2] {
-        match self {
-            Self::LeftAndRight => ["Left", "Right"],
-            Self::MidAndSide => ["Mid", "Side"],
-            _ => ["Before", "After"],
-        }
-    }
 
     pub fn compared(self) -> Compared {
         match self {
             Self::Full => Compared::BeforeAndAfter(FULL),
             Self::Left => Compared::BeforeAndAfter(LEFT),
             Self::Right => Compared::BeforeAndAfter(RIGHT),
-            Self::Mid => Compared::BeforeAndAfter(MID),
             Self::Side => Compared::BeforeAndAfter(SIDE),
             Self::LeftAndRight => Compared::Two(LEFT, RIGHT),
             Self::MidAndSide => Compared::Two(MID, SIDE),
+            Self::Tracks(_) => Compared::Tracks(FULL),
         }
     }
 }
@@ -136,17 +120,24 @@ impl Plan {
 }
 
 impl Spectrum {
-    /// Looks at the latest samples. `seconds` is the time since the last call.
-    pub fn update(&mut self, tap: &Tap, parts: Parts, settings: &AnalyzerSettings, seconds: f32) {
+    /// Looks at the latest samples of these `parts`, which belong to `source`.
+    /// `seconds` is the time since the last call.
+    pub fn update(
+        &mut self,
+        tap: &Tap,
+        (source, parts): (Source, Parts),
+        settings: &AnalyzerSettings,
+        seconds: f32,
+    ) {
         // The size comes from the project, so it could be anything.
         let shortest = WINDOW_SIZES[0];
         let longest = WINDOW_SIZES[WINDOW_SIZES.len() - 1];
         let length = settings.window_size.clamp(shortest, longest);
         let plan = match &mut self.plan {
-            Some(plan) if plan.samples.len() == length && self.source == settings.source => plan,
+            Some(plan) if plan.samples.len() == length && self.source == source => plan,
             plan => {
                 self.levels = vec![SILENCE_DB; length / 2 + 1];
-                self.source = settings.source;
+                self.source = source;
                 plan.insert(Plan::new(length))
             }
         };

@@ -12,9 +12,10 @@ use std::{
 };
 
 use egui::{
-    Align2, Color32, ComboBox, CursorIcon, Event, FontId, Id, MouseWheelUnit, Popup, Rect,
-    Response, Sense, Stroke, TextEdit, Ui, Vec2,
+    Align2, Color32, ComboBox, CursorIcon, Direction, Event, FontId, Id, Layout, MouseWheelUnit,
+    Order, Popup, Rect, Response, Sense, Stroke, TextEdit, Ui, UiBuilder, Vec2,
     epaint::PathShape,
+    pos2,
     text::{CCursor, CCursorRange},
     text_edit::TextEditState,
     vec2,
@@ -41,6 +42,7 @@ pub enum Quantity {
     Frequency,
     Q,
     Time,
+    Percent,
 }
 
 impl Quantity {
@@ -51,6 +53,7 @@ impl Quantity {
             // One semitone.
             Self::Frequency => value * (clicks / 12.0).exp2(),
             Self::Q | Self::Time => value * (clicks / 4.0).exp2(),
+            Self::Percent => value + 5.0 * clicks,
         }
     }
 
@@ -58,7 +61,7 @@ impl Quantity {
     /// from `first_start` to `first`. This keeps their distance on the graph.
     fn followed(self, start: f32, first_start: f32, first: f32) -> f32 {
         match self {
-            Self::Gain => start + first - first_start,
+            Self::Gain | Self::Percent => start + first - first_start,
             Self::Frequency | Self::Q | Self::Time => start * first / first_start,
         }
     }
@@ -111,6 +114,25 @@ impl Slide {
             set.change(*param, quantity.followed(*start, self.starts[0], first));
         }
     }
+}
+
+/// Opens a menu with a right click.
+///
+/// If the menu is already open somewhere else, egui would only close it. With
+/// another id for every other click, the old menu fades out while the new one
+/// appears where the user clicked.
+pub fn context_menu(response: &Response, contents: impl FnOnce(&mut Ui)) {
+    let id = response.id.with("context menu");
+    let mut is_second = response.ctx.data(|data| data.get_temp(id)).unwrap_or(false);
+    if response.secondary_clicked() {
+        is_second = !is_second;
+        response
+            .ctx
+            .data_mut(|data| data.insert_temp(id, is_second));
+    }
+    Popup::context_menu(response)
+        .id(id.with(is_second))
+        .show(contents);
 }
 
 /// Turns the bands on, or off if all of them are on.
@@ -198,8 +220,8 @@ pub fn knob(
     }
 }
 
-/// The knob for the gain, with a ring around it for the dynamic range. `shift` is
-/// how far the dynamics have moved the gain now.
+/// The knob for the gain of dynamic bands, with a ring around it for their range.
+/// `shift` is how far the dynamics have moved the gain now.
 pub fn gain_knob(
     ui: &mut Ui,
     set: &mut Setter,
@@ -224,38 +246,31 @@ pub fn gain_knob(
 
     draw_knob(ui, circle, gains[0], color);
     let (gain, range) = (gains[0], ranges[0]);
-    let mut value = places.value;
     let range_db = range.value();
     let end = |by: f32| gain.preview_normalized((gain.value() + by).clamp(-MAX_GAIN, MAX_GAIN));
     let ring = |ends, width, color| arc(ui, circle, RING_DISTANCE, ends, width, color);
-    let ring_color = if is_ring_hovered && ui.is_enabled() {
+    let ring_color = if is_ring_hovered {
         theme::DIM
     } else {
         theme::GRID_CENTER
     };
     ring((0.0, 1.0), 1.5, ring_color);
-    if range_db != 0.0 {
-        ring((end(0.0), end(range_db)), 3.0, color.gamma_multiply(0.6));
-        if ui.is_enabled() {
-            ring((end(0.0), end(shift)), 3.0, theme::CURVE);
-        }
-        // The ring is open at the bottom.
-        ui.painter().text(
-            circle.center() + vec2(0.0, circle.height() / 2.0 - 3.0),
-            Align2::CENTER_CENTER,
-            "Range",
-            FontId::proportional(9.5),
-            theme::DIM,
-        );
-        let area = places.name.translate(vec2(0.0, 1.0));
-        typed_value(ui, set, ranges, Quantity::Gain, area);
-        // The ring needs a little space.
-        value = value.translate(vec2(0.0, -4.0));
-    } else {
-        knob_name(ui, &places, "Gain");
-    }
-    typed_value(ui, set, gains, Quantity::Gain, value);
-    if ui.is_enabled() && ui.rect_contains_pointer(places.whole) {
+    ring((end(0.0), end(range_db)), 3.0, color.gamma_multiply(0.6));
+    ring((end(0.0), end(shift)), 3.0, theme::CURVE);
+    // The ring is open at the bottom.
+    ui.painter().text(
+        circle.center() + vec2(0.0, circle.height() / 2.0 - 3.0),
+        Align2::CENTER_CENTER,
+        "Range",
+        FontId::proportional(9.5),
+        theme::DIM,
+    );
+    let area = places.name.translate(vec2(0.0, 1.0));
+    typed_value(ui, set, ranges, Quantity::Gain, area);
+    // The ring needs a little space.
+    let area = places.value.translate(vec2(0.0, -4.0));
+    typed_value(ui, set, gains, Quantity::Gain, area);
+    if ui.rect_contains_pointer(places.whole) {
         wheel(ui, set, params, Quantity::Gain);
     }
 }
@@ -318,17 +333,36 @@ fn knob_name(ui: &Ui, places: &KnobPlaces, name: &str) {
     );
 }
 
-/// Only the value, in dB. Drag it up or down, use the mouse wheel, or click it
-/// to type.
-pub fn number(ui: &mut Ui, set: &mut Setter, param: &FloatParam) {
-    let (area, _) = ui.allocate_exact_size(vec2(72.0, 22.0), Sense::hover());
-    ui.painter().rect_filled(area, 4.0, theme::PANEL);
-    typed_value(ui, set, &[param], Quantity::Gain, area);
-    if ui.rect_contains_pointer(area) {
-        wheel(ui, set, &[param], Quantity::Gain);
-    }
+/// A horizontal slider that fills from its default value. Drag it, or double-click
+/// it to reset it.
+pub fn slider(ui: &Ui, set: &mut Setter, param: &FloatParam, area: Rect) -> Response {
+    let id = ui.scope_id().with((param.name(), "slider"));
+    let response = ui
+        .interact(area, id, Sense::click_and_drag())
+        .on_hover_cursor(CursorIcon::ResizeHorizontal);
+    let change = response.drag_delta().x / area.width();
+    drag_by(ui, set, &[param], Quantity::Percent, &response, change);
+
+    let bar = area.shrink2(vec2(0.0, 2.0));
+    let x = |value: f32| bar.left() + value * bar.width();
+    let start = x(param.default_normalized_value());
+    let end = x(param.unmodulated_normalized_value());
+    let painter = ui.painter();
+    painter.rect_filled(bar, 3.0, theme::GRID_CENTER);
+    let filled = Rect::from_x_y_ranges(start.min(end)..=start.max(end), bar.y_range());
+    painter.rect_filled(filled, 0.0, theme::CURVE.gamma_multiply(0.6));
+    painter.vline(start, bar.y_range(), Stroke::new(1.0, theme::DIM));
+    let handle = Rect::from_center_size(pos2(end, area.center().y), vec2(4.0, area.height()));
+    let color = if response.hovered() || response.dragged() {
+        theme::CURVE
+    } else {
+        theme::TEXT
+    };
+    painter.rect_filled(handle, 2.0, color);
+    response
 }
 
+/// Lets the user drag something up and down.
 fn drag(
     ui: &Ui,
     set: &mut Setter,
@@ -337,6 +371,20 @@ fn drag(
     response: &Response,
 ) {
     let response = response.clone().on_hover_cursor(CursorIcon::ResizeVertical);
+    let change = -response.drag_delta().y / DRAG_DISTANCE;
+    drag_by(ui, set, params, quantity, &response, change);
+}
+
+/// `change` is how far the mouse has moved since the last frame, compared to the
+/// distance for the full range.
+fn drag_by(
+    ui: &Ui,
+    set: &mut Setter,
+    params: &[&FloatParam],
+    quantity: Quantity,
+    response: &Response,
+    change: f32,
+) {
     let id = response.id.with("drag");
     if response.drag_started() {
         for param in params {
@@ -344,7 +392,7 @@ fn drag(
         }
         ui.data_mut(|data| data.insert_temp(id, Slide::new(params)));
     }
-    let change = -response.drag_delta().y / DRAG_DISTANCE * speed(ui);
+    let change = change * speed(ui);
     if response.dragged()
         && change != 0.0
         && let Some(mut slide) = ui.data(|data| data.get_temp::<Slide>(id))
@@ -368,7 +416,8 @@ fn drag(
 /// How far the mouse wheel turned since the last frame. Holding Alt makes this
 /// smaller. An open menu gets the wheel for itself.
 pub fn wheel_clicks(ui: &Ui) -> f32 {
-    if Popup::is_any_open(ui.ctx()) {
+    let is_in_menu = ui.layer_id().order == Order::Foreground;
+    if Popup::is_any_open(ui.ctx()) && !is_in_menu {
         return 0.0;
     }
     // egui's own scrolling changes its meaning while Ctrl or Shift is held.
@@ -524,7 +573,11 @@ fn typed(
         .font(FontId::proportional(font_size))
         .align(Align2::CENTER_CENTER)
         .margin(vec2(2.0, 1.0));
-    let response = ui.put(area, field);
+    // `Ui::put` would tell the layout that this is the last thing so far, and
+    // everything below a knob would move up to the number.
+    let layout = Layout::centered_and_justified(Direction::TopDown);
+    let mut place = ui.new_child(UiBuilder::new().max_rect(area).layout(layout));
+    let response = place.add(field);
     if response.lost_focus() {
         let cancelled = ui.input(|input| input.key_pressed(egui::Key::Escape));
         if let (false, Some(value)) = (cancelled, param.string_to_normalized_value(text.trim())) {

@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, MutexGuard};
 
-use egui::{Align, Event, Key, Layout, Rect, Ui, UiBuilder, ViewportCommand, pos2, vec2};
+use egui::{Align, Event, Key, Layout, Rect, Ui, UiBuilder, ViewportCommand, vec2};
 use keyboard_types::NamedKey;
 use nice_plug::{
     context::gui::GuiContext,
@@ -23,26 +23,36 @@ mod detector;
 mod draw;
 mod dynamics_panel;
 mod edit;
+mod fade;
 mod footer;
 mod graph;
 mod header;
 mod icons;
 mod keyboard;
 mod meter;
+mod output;
 mod scale;
 mod selection;
+mod settings;
+mod source_menu;
 mod spectrum;
 mod state;
 mod theme;
 mod thresholds;
+mod tracks;
 
-use crate::{params::EqParams, shared::Shared};
+use crate::{
+    params::{EqParams, Sound},
+    shared::Shared,
+};
 use edit::Editing;
+use fade::Fades;
 use graph::{Graph, Live};
 use keyboard::{Keyboard, ctrl_held};
 use meter::Meter;
+use output::OutputMenu;
 use scale::Scale;
-use spectrum::{Compared, Spectrum};
+use spectrum::{Compared, Source, Spectrum};
 use state::AnalyzerSettings;
 pub use state::UiState;
 
@@ -50,7 +60,8 @@ const DEFAULT_SIZE: [f32; 2] = [1120.0, 720.0];
 /// The default size in version 0.1.0. Projects save the size, even if nobody
 /// chose it, so this one now stands for the default.
 const OLD_DEFAULT_SIZE: [f32; 2] = [960.0, 600.0];
-const MIN_SIZE: [f32; 2] = [820.0, 440.0];
+/// Just wide enough for the buttons at the top.
+const MIN_SIZE: [f32; 2] = [910.0, 440.0];
 
 /// The usual ones, for the graph.
 const SAMPLE_RATES: [f32; 4] = [44_100.0, 48_000.0, 96_000.0, 192_000.0];
@@ -94,8 +105,17 @@ pub struct App {
 
     graph: Graph,
     spectra: [Spectrum; 2],
+    /// What the spectra show.
+    source: Source,
     freeze: bool,
     meter: Meter,
+    output: OutputMenu,
+    /// The sound of another track that the graph shows, and how much of it had been
+    /// played when that started.
+    auxiliary: Option<(Sound, usize)>,
+    /// The main band while the panel shows its dynamics.
+    shown_dynamics: Option<usize>,
+    fades: Fades,
 }
 
 impl App {
@@ -114,8 +134,13 @@ impl App {
             restore_size: false,
             graph: Graph::default(),
             spectra: Default::default(),
+            source: Source::default(),
             freeze: false,
             meter: Meter::new(meter::Mode::Peak),
+            output: OutputMenu::default(),
+            auxiliary: None,
+            shown_dynamics: None,
+            fades: Fades::default(),
         }
     }
 
@@ -125,18 +150,28 @@ impl App {
     }
 
     fn shortcuts(&mut self, ui: &Ui, host: &GuiContext) {
-        let (delete, copy, paste) = ui.input(|input| {
+        let (delete, copy, paste, undo, redo) = ui.input(|input| {
             // Holding a key down repeats it, which shouldn't paste many times.
             let pressed_with_ctrl = |wanted: Key| {
-                input.events.iter().any(|event| {
-                    matches!(event, Event::Key { key, pressed: true, repeat: false, modifiers, .. }
-                        if *key == wanted && modifiers.ctrl)
+                input.events.iter().find_map(|event| match event {
+                    Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } if *key == wanted && modifiers.ctrl => Some(*modifiers),
+                    _ => None,
                 })
             };
+            // A drag that is still going on would change everything again.
+            let undo = pressed_with_ctrl(Key::Z).filter(|_| !input.pointer.any_down());
             (
                 input.key_pressed(Key::Delete),
-                pressed_with_ctrl(Key::C),
-                pressed_with_ctrl(Key::V),
+                pressed_with_ctrl(Key::C).is_some(),
+                pressed_with_ctrl(Key::V).is_some(),
+                undo.is_some_and(|modifiers| !modifiers.shift),
+                undo.is_some_and(|modifiers| modifiers.shift),
             )
         });
         if delete {
@@ -149,71 +184,106 @@ impl App {
             let set = &mut self.editing.setter(host);
             self.graph.selected.paste(&self.params, set);
         }
+        if undo {
+            self.editing.undo(host);
+        }
+        if redo {
+            self.editing.redo(host);
+        }
     }
 
     fn contents(&mut self, ui: &mut Ui, state: &mut UiState, host: &GuiContext) {
         let full = ui.max_rect();
-        let inner = full.shrink2(vec2(10.0, 0.0));
-        let strip = |top: f32, height: f32| {
-            Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), height))
-        };
-        let footer_top = full.bottom() - FOOTER_HEIGHT;
-        let graph_top = full.top() + HEADER_HEIGHT;
+        let (above, footer_area) = full.split_top_bottom_at_y(full.bottom() - FOOTER_HEIGHT);
+        let meter_width = if state.show_meter { meter::WIDTH } else { 0.0 };
+        let (graph_area, meter_area) = above.split_left_right_at_x(above.right() - meter_width);
+        let header_area = graph_area.with_max_y(graph_area.top() + HEADER_HEIGHT);
+        let tab_area = meter::tab_area(above);
 
-        let middle = strip(graph_top, footer_top - graph_top);
-        let (graph_area, meter_area) = middle.split_left_right_at_x(middle.right() - meter::WIDTH);
-
-        inside(ui, strip(full.top(), HEADER_HEIGHT), |ui| {
-            self.header(ui, state, host)
-        });
-
+        let auxiliary = self.params.auxiliary_sounds();
         if !self.freeze {
+            self.source = state.analyzer.source(&auxiliary);
             self.update_spectra(ui, &state.analyzer);
         }
+        let source = self.source;
         let graph_rate = state.analyzer.graph_rate(self.shared.project_rate());
-        let is_dynamic = self.graph.selected.is_dynamic(&self.params);
+        let is_dynamic = self.shows_dynamics(ui);
         let panel_area = band_panel::area(graph_area, is_dynamic);
+        let covered = band_panel::covered(graph_area, is_dynamic);
         let scale = Scale {
             area: graph_area,
             // The band panel leaves the whole range up and down in sight,
             // together with handles at its lower end.
-            middle: (graph_area.top() + panel_area.top() - 12.0) / 2.0,
+            top: header_area.bottom(),
+            middle: (header_area.bottom() + panel_area.top() - 12.0) / 2.0,
             gain_range: state.gain_range,
+            strength: self.params.scale_factor(),
             // Bands always go up to 20 kHz, so the graph has to show that.
             highest: graph_rate.max(SAMPLE_RATES[0]) / 2.0,
             sample_rate: f64::from(self.shared.sample_rate()),
         };
-        let shown = state.analyzer.shown().map(|shown| *shown);
+        let shown = state.analyzer.shown(source).map(|shown| *shown);
         let live = Live {
             settings: &state.analyzer,
             spectra: &self.spectra,
             shown,
+            meter_tab: tab_area,
             shifts: std::array::from_fn(|band| self.shared.activity[band].shift()),
         };
         let set = &mut self.editing.setter(host);
         let listen = self
             .graph
-            .show(ui, &self.params, set, scale, panel_area, &live);
+            .show(ui, &self.params, set, scale, covered, &live);
         self.shared.listen.set(listen);
-        self.meter
-            .show(ui, meter_area, &mut state.meter, &self.shared);
 
-        self.band_panel(ui, graph_area, host);
+        // These buttons lie on top of the graph.
+        inside(ui, header_area, |ui| self.header(ui, state, host));
+        let levels = self.meter.update(ui, state.meter, &self.shared);
+        if state.show_meter {
+            let mode = &mut state.meter;
+            self.meter.show(ui, meter_area, mode, &levels, &self.shared);
+        }
+        ui.painter().rect_filled(footer_area, 0.0, theme::PANEL);
+        meter::tab(ui, tab_area, &mut state.show_meter);
 
-        inside(ui, strip(footer_top, FOOTER_HEIGHT), |ui| {
-            self.footer(ui, state, host)
+        let free = graph_area.with_min_y(scale.top);
+        // By now, the user may have selected another band. The panel for the old one
+        // would flash.
+        let is_dynamic = self.shows_dynamics(ui);
+        self.band_panel(ui, free, is_dynamic, host);
+        inside(ui, footer_area, |ui| {
+            self.footer(ui, state, (source, &auxiliary), host);
         });
     }
 
     fn update_spectra(&mut self, ui: &Ui, settings: &AnalyzerSettings) {
+        let source = self.source;
         let seconds = ui.input(|input| input.stable_dt).min(0.1);
         let (input, output) = (&self.shared.input, &self.shared.output);
-        let sounds = match settings.source.compared() {
+        let auxiliary = &self.shared.auxiliary;
+
+        let sound = match source {
+            Source::Tracks(sound) => Some(sound),
+            _ => None,
+        };
+        if self.auxiliary.map(|(sound, _)| sound) != sound {
+            self.auxiliary = sound.map(|sound| (sound, auxiliary.written()));
+            self.shared.show_auxiliary(sound);
+        }
+
+        let sounds = match source.compared() {
             Compared::BeforeAndAfter(parts) => [(input, parts), (output, parts)],
             Compared::Two(first, second) => [(output, first), (output, second)],
+            Compared::Tracks(parts) => [(auxiliary, parts), (output, parts)],
         };
         for (spectrum, (tap, parts)) in self.spectra.iter_mut().zip(sounds) {
-            spectrum.update(tap, parts, settings, seconds);
+            spectrum.update(tap, (source, parts), settings, seconds);
+        }
+        // Don't show the sound that was in there before.
+        if let Some((_, start)) = self.auxiliary
+            && !auxiliary.is_new_since(start)
+        {
+            self.spectra[0] = Spectrum::default();
         }
     }
 }
@@ -248,6 +318,10 @@ impl NiceEguiApp for App {
             if state.size == OLD_DEFAULT_SIZE {
                 state.size = DEFAULT_SIZE;
             }
+            // The window may have been allowed to be smaller at that time.
+            for (size, least) in state.size.iter_mut().zip(MIN_SIZE) {
+                *size = size.max(least);
+            }
             if state.size != DEFAULT_SIZE {
                 ui.send_viewport_cmd(ViewportCommand::InnerSize(state.size.into()));
             }
@@ -263,7 +337,9 @@ impl NiceEguiApp for App {
                 keys.push(NamedKey::Delete.into());
             }
             if ctrl_held(ui) {
-                keys.extend(["c", "v"].map(|key| keyboard_types::Key::Character(key.into())));
+                // With Shift, the last one is a capital letter.
+                let letters = ["c", "v", "z", "Z"];
+                keys.extend(letters.map(|key| keyboard_types::Key::Character(key.into())));
             }
             KeyCapture::CaptureKeys(keys)
         });
@@ -276,6 +352,7 @@ impl NiceEguiApp for App {
             .show(ui, |ui| self.contents(ui, &mut state, &host));
 
         self.editing.finish_frame(ui);
+        self.fades.finish_frame(ui.ctx());
         // The spectrum moves all the time.
         ui.request_repaint();
     }
@@ -304,6 +381,7 @@ fn lock(params: &EqParams) -> MutexGuard<'_, UiState> {
 
 /// Lays out a strip of the window from left to right.
 fn inside(ui: &mut Ui, area: Rect, contents: impl FnOnce(&mut Ui)) {
+    let area = area.shrink2(vec2(10.0, 0.0));
     let layout = Layout::left_to_right(Align::Center);
     ui.scope_builder(UiBuilder::new().max_rect(area).layout(layout), contents);
 }

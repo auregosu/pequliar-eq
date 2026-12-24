@@ -5,7 +5,7 @@
 
 use egui::{Pos2, Rect, pos2};
 
-use crate::params::BandParams;
+use crate::params::{BandParams, MAX_GAIN};
 
 /// The frequency at the left edge. A little lower than what bands can reach, so
 /// that none sits on the edge.
@@ -18,11 +18,17 @@ pub const STEP: f32 = 2.0;
 #[derive(Clone, Copy)]
 pub struct Scale {
     pub area: Rect,
+    /// The height of the highest gain. The graph goes on above it, but the buttons
+    /// at the top of the window cover that part.
+    pub top: f32,
     /// The height of 0 dB. This is above the center of the area, so the graph
     /// reaches farther down than up.
     pub middle: f32,
-    /// The gain at the top, in dB.
+    /// The gain at `top`, in dB.
     pub gain_range: f32,
+    /// How strong the user wants all bands to be: 1 normally, and 2 for twice the
+    /// gain.
+    pub strength: f32,
     /// The frequency at the right edge.
     pub highest: f32,
     /// The rate at which the audio runs.
@@ -41,11 +47,23 @@ impl Scale {
     }
 
     pub fn y(&self, gain_db: f32) -> f32 {
-        self.middle - gain_db / self.gain_range * (self.middle - self.area.top())
+        self.middle - gain_db / self.gain_range * (self.middle - self.top)
     }
 
     pub fn gain_db(&self, y: f32) -> f32 {
-        (self.middle - y) / (self.middle - self.area.top()) * self.gain_range
+        (self.middle - y) / (self.middle - self.top) * self.gain_range
+    }
+
+    /// The part that isn't behind the buttons at the top of the window.
+    pub fn free_area(&self) -> Rect {
+        self.area.with_min_y(self.top)
+    }
+
+    /// The gain that a band needs to reach this height, as far as possible. `None`
+    /// if no gain does, because the user has scaled all bands down to nothing.
+    pub fn band_gain(&self, y: f32) -> Option<f32> {
+        let gain = self.gain_db(y) / self.strength;
+        (self.strength != 0.0).then(|| gain.clamp(-MAX_GAIN, MAX_GAIN))
     }
 
     /// The highest frequency that the audio can hold.
@@ -69,7 +87,7 @@ impl Scale {
         } else {
             0.0
         };
-        pos2(self.x(band.frequency.value()), self.y(gain))
+        pos2(self.x(band.frequency.value()), self.y(gain * self.strength))
     }
 
     /// Where to draw a band's handle, so that it always stays in sight.
@@ -80,11 +98,11 @@ impl Scale {
     /// Where the end of a band's dynamic range is.
     pub fn range_end(&self, band: &BandParams) -> Pos2 {
         let gain = band.gain.value() + band.dynamic_range();
-        pos2(self.x(band.frequency.value()), self.y(gain))
+        pos2(self.x(band.frequency.value()), self.y(gain * self.strength))
     }
 
     pub fn in_sight(&self, position: Pos2) -> Pos2 {
-        let visible = self.area.y_range().shrink(HANDLE_RADIUS + 13.0);
+        let visible = self.free_area().y_range().shrink(HANDLE_RADIUS + 13.0);
         pos2(position.x, visible.clamp(position.y))
     }
 }

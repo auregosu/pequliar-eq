@@ -8,10 +8,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use nice_plug::prelude::*;
+use nice_plug::{plugin::ParamValue, prelude::*};
 use pequliar_dsp::{
     Curve, DynamicsSettings, FilterSettings, FrequencyRange, Placement, Shape, Slope,
 };
+
+use serde::{Deserialize, Serialize};
 
 use crate::{editor::UiState, linear::LONGEST_WITH_DYNAMICS};
 
@@ -20,6 +22,9 @@ pub const MIN_FREQUENCY: f32 = 10.0;
 pub const MAX_FREQUENCY: f32 = 20_000.0;
 /// Bands can lower the sound just as much, in dB.
 pub const MAX_GAIN: f32 = 30.0;
+
+/// In percent.
+pub const MAX_SCALE: f32 = 200.0;
 
 /// How many stereo sounds from other tracks the plugin can take.
 pub const AUXILIARY_COUNT: usize = 3;
@@ -59,6 +64,12 @@ pub struct EqParams {
     pub phase: EnumParam<Phase>,
     #[id = "length"]
     pub filter_length: EnumParam<FilterLength>,
+    /// Makes up for what the bands do to the loudness.
+    #[id = "auto_gain"]
+    pub auto_gain: BoolParam,
+    /// How strong all bands are, in percent. Their own settings stay the same.
+    #[id = "scale"]
+    pub scale: FloatParam,
 }
 
 #[derive(Params)]
@@ -113,9 +124,9 @@ pub struct DynamicsParams {
     pub release: FloatParam,
     #[id = "sound"]
     pub sound: EnumParam<Sound>,
-    /// Whether the gain follows other frequencies than those of the band.
-    #[id = "custom"]
-    pub custom_range: BoolParam,
+    /// The frequencies that the gain follows.
+    #[id = "det_range"]
+    pub detector_range: EnumParam<DetectorRange>,
     #[id = "trig_low"]
     pub trigger_low: FloatParam,
     #[id = "trig_high"]
@@ -127,7 +138,9 @@ impl Default for EqParams {
         let bands = std::array::from_fn(|index| BandParams::new(index + 1));
         Self {
             ui: Default::default(),
-            bypass: BoolParam::new("Bypass", false).make_bypass(),
+            // Not `make_bypass`: that makes it the DAW's own bypass button, and
+            // REAPER then turns it off again as soon as it is turned on here.
+            bypass: BoolParam::new("Bypass", false),
             output_gain: FloatParam::new(
                 "Output Gain",
                 0.0,
@@ -146,11 +159,35 @@ impl Default for EqParams {
             phase: EnumParam::new("Phase", Phase::ZeroLatency).non_automatable(),
             filter_length: EnumParam::new("Filter Length", FilterLength::Samples8192)
                 .non_automatable(),
+            auto_gain: BoolParam::new("Auto Gain", false),
+            scale: FloatParam::new(
+                "Scale",
+                100.0,
+                FloatRange::Linear {
+                    min: 0.0,
+                    max: MAX_SCALE,
+                },
+            )
+            .with_smoother(SmoothingStyle::Linear(20.0))
+            .with_step_size(1.0)
+            .with_value_to_string(formatters::v2s_f32_rounded(0))
+            .with_unit("%"),
         }
     }
 }
 
 impl EqParams {
+    /// The sounds from other tracks that dynamic bands react to.
+    pub fn auxiliary_sounds(&self) -> Vec<Sound> {
+        let mut sounds = Sound::AUXILIARY.to_vec();
+        sounds.retain(|sound| {
+            self.bands.iter().any(|band| {
+                band.used.value() && band.is_dynamic() && band.dynamics.sound.value() == *sound
+            })
+        });
+        sounds
+    }
+
     /// The length of the impulse response for linear phase, or `None` for
     /// zero latency.
     pub fn linear_length(&self) -> Option<usize> {
@@ -158,6 +195,16 @@ impl EqParams {
             Phase::ZeroLatency => None,
             Phase::Linear => Some(self.filter_length.value().samples()),
         }
+    }
+
+    /// How strong the bands should be drawn, as a multiplier.
+    pub fn scale_factor(&self) -> f32 {
+        self.scale.value() / 100.0
+    }
+
+    /// How strong they should be heard, `samples` after the last call.
+    pub fn advance_scale(&self, samples: u32) -> f64 {
+        f64::from(advance(&self.scale, samples)) / 100.0
     }
 
     pub fn allows_dynamics(&self) -> bool {
@@ -217,12 +264,14 @@ impl BandParams {
         self.shape.value().into()
     }
 
-    /// The filter to draw: where the knobs are now, without smoothing.
+    /// The filter to draw: where the knobs are now, without smoothing. All bands
+    /// share a scale, so that isn't included here.
     pub fn target(&self) -> FilterSettings {
         self.settings(self.frequency.value(), self.gain.value(), self.q.value())
     }
 
-    /// The filter to hear, `samples` after the last call, without its dynamics.
+    /// The filter to hear, `samples` after the last call, without its dynamics and
+    /// without the scale.
     pub fn advance(&self, samples: u32) -> FilterSettings {
         self.settings(
             advance(&self.frequency, samples),
@@ -243,8 +292,10 @@ impl BandParams {
 
     /// The frequencies that the gain follows.
     pub fn trigger(&self, filter: &FilterSettings) -> FrequencyRange {
-        if !self.dynamics.custom_range.value() {
-            return filter.range();
+        match self.dynamics.detector_range.value() {
+            DetectorRange::Band => return filter.range(),
+            DetectorRange::Full => return FrequencyRange::FULL,
+            DetectorRange::Custom => {}
         }
         let ends = [&self.dynamics.trigger_low, &self.dynamics.trigger_high];
         let [one, other] = ends.map(|end| f64::from(end.value()));
@@ -256,8 +307,11 @@ impl BandParams {
 
     /// The part of the sound that the gain follows.
     pub fn trigger_placement(&self) -> Placement {
-        if self.dynamics.sound.value().is_single() {
-            // One channel has no sides.
+        let sound = self.dynamics.sound.value();
+        let is_full = self.dynamics.detector_range.value() == DetectorRange::Full;
+        // One channel has no sides. And the full sound of another track means all
+        // of it: a band on the side should also react to a kick in the middle.
+        if sound.is_single() || is_full && sound != Sound::Track {
             Placement::Stereo
         } else {
             self.placement.value().into()
@@ -300,6 +354,7 @@ impl BandParams {
             frequency: f64::from(frequency),
             gain_db: f64::from(gain),
             q: f64::from(q),
+            scale: 1.0,
         }
     }
 }
@@ -357,7 +412,7 @@ impl DynamicsParams {
             attack: time(name("Attack"), 0.1, AUTO_ATTACK),
             release: time(name("Release"), 5.0, AUTO_RELEASE),
             sound: EnumParam::new(name("Detector Sound"), Sound::Track),
-            custom_range: BoolParam::new(name("Custom Range"), false),
+            detector_range: EnumParam::new(name("Detector Range"), DetectorRange::Band),
             trigger_low: frequency(name("Custom Range Low"), 500.0),
             trigger_high: frequency(name("Custom Range High"), 2_000.0),
         }
@@ -433,7 +488,7 @@ impl FilterLength {
 /// The sound that the gain of a dynamic band follows. The channels are counted as
 /// in REAPER, where 1 and 2 are the track itself. The others can come from other
 /// tracks.
-#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Sound {
     #[id = "track"]
     #[name = "This Track"]
@@ -513,6 +568,35 @@ impl Sound {
             [frame[(self.channels().start() - 1) % 2]; 2]
         } else {
             frame
+        }
+    }
+}
+
+/// Which part of the sound the gain of a dynamic band follows.
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetectorRange {
+    /// The frequencies that the band changes.
+    #[id = "band"]
+    #[name = "Band Range"]
+    Band,
+    /// Those between `trigger_low` and `trigger_high`.
+    #[id = "custom"]
+    #[name = "Custom Range"]
+    Custom,
+    /// All of them.
+    #[id = "full"]
+    #[name = "Full Range"]
+    Full,
+}
+
+/// Brings a saved project up to date before it is loaded.
+pub fn update_state(state: &mut PluginState) {
+    for number in 1..=BAND_COUNT {
+        // This was a switch until the detector got a third range.
+        let was_custom = state.params.remove(&format!("custom_{number}"));
+        if matches!(was_custom, Some(ParamValue::Bool(true))) {
+            let custom = ParamValue::String("custom".to_owned());
+            state.params.insert(format!("det_range_{number}"), custom);
         }
     }
 }
@@ -649,6 +733,32 @@ mod tests {
         assert_eq!(ids[..5], ["bypass", "output", "invert", "used_1", "on_1"]);
         assert_eq!(ids[old - 1], "q_24");
         assert_eq!(ids[old], "range_1");
-        assert_eq!(ids.last().map(String::as_str), Some("length"));
+        let newest = ["phase", "length", "auto_gain", "scale"];
+        assert_eq!(ids[ids.len() - newest.len()..], newest);
+    }
+
+    #[test]
+    fn old_projects_keep_their_custom_ranges() {
+        let params = [("custom_1", true), ("custom_2", false)]
+            .map(|(id, is_on)| (id.to_owned(), ParamValue::Bool(is_on)));
+        let mut state = PluginState {
+            version: String::new(),
+            params: params.into(),
+            fields: Default::default(),
+        };
+        update_state(&mut state);
+        let saved: Vec<&String> = state.params.keys().collect();
+        assert_eq!(saved, ["det_range_1"]);
+        let ParamValue::String(range) = &state.params["det_range_1"] else {
+            panic!("not saved as a choice");
+        };
+        assert_eq!(DetectorRange::ids().unwrap()[1], range);
+    }
+
+    /// REAPER would turn its own bypass off again.
+    #[test]
+    fn the_daw_leaves_the_bypass_alone() {
+        let flags = EqParams::default().bypass.flags();
+        assert!(!flags.contains(ParamFlags::BYPASS));
     }
 }

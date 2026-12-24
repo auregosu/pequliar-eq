@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use nice_plug::prelude::*;
 
+mod auto_gain;
 mod editor;
 mod engine;
 mod entry;
@@ -110,6 +111,11 @@ impl Plugin for Pequliar {
         })
     }
 
+    /// Called with the saved settings of a project before they are used.
+    fn filter_state(state: &mut PluginState) {
+        params::update_state(state);
+    }
+
     /// Called when the DAW starts the plugin, and again if the audio device gets
     /// another sample rate.
     fn activate(
@@ -140,7 +146,7 @@ impl Plugin for Pequliar {
 
     /// Called before playback starts, and whenever old audio should be dropped.
     fn reset(&mut self) {
-        self.engine.reset(&self.params);
+        self.engine.reset(&self.params, &self.shared);
     }
 
     /// Runs on the audio thread, which must finish on time or the sound drops

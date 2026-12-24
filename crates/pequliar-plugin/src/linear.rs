@@ -5,9 +5,9 @@
 
 use std::sync::{Mutex, MutexGuard};
 
-use pequliar_dsp::{BandSettings, LinearPhase};
+use pequliar_dsp::{LinearPhase, MovedBand};
 
-use crate::params::BAND_COUNT;
+use crate::{auto_gain::Wanted, params::BAND_COUNT};
 
 /// Dynamic bands need a new impulse response many times per second. With longer
 /// ones than this, the gain would lag behind the sound.
@@ -24,6 +24,8 @@ pub struct Moment {
     pub gain: f64,
     /// How much of the EQ to hear, from 0 (bypassed) to 1.
     pub amount: f64,
+    /// `None` before the first sound.
+    pub auto_gain: Option<Wanted>,
 }
 
 /// Runs the bands with linear phase, and delays everything else just as long.
@@ -63,8 +65,13 @@ impl Linear {
         self.bands.latency()
     }
 
-    pub fn set_bands(&mut self, bands: impl IntoIterator<Item = BandSettings>) {
+    pub fn set_bands(&mut self, bands: impl IntoIterator<Item = MovedBand>) {
         self.bands.set_bands(bands);
+    }
+
+    /// See [`LinearPhase::heard_bands`].
+    pub fn heard_bands(&self) -> impl Iterator<Item = &MovedBand> {
+        self.bands.heard_bands()
     }
 
     /// Forgets all past audio and jumps straight to the current bands.
@@ -73,21 +80,26 @@ impl Linear {
         self.past.fill(Moment::default());
     }
 
+    /// The moment with the settings that can be heard now. The knobs react faster
+    /// than the sound if it is delayed very long.
+    pub fn heard(&self) -> Moment {
+        self.ago(self.bands.reaction_time())
+    }
+
+    fn ago(&self, samples: usize) -> Moment {
+        let position = self.position + self.past.len() - samples;
+        self.past[position % self.past.len()]
+    }
+
     /// Runs the bands on the input of `now`. Returns the moment that is ready to
     /// be heard.
     #[inline]
     pub fn process(&mut self, now: Moment) -> Moment {
         self.past[self.position] = now;
-        let ago = |samples: usize| {
-            let position = self.position + self.past.len() - samples;
-            self.past[position % self.past.len()]
-        };
-        // The knobs react faster than the sound if it is delayed very long.
-        let settings = ago(self.bands.reaction_time());
         let moment = Moment {
-            input: ago(self.bands.latency()).input,
+            input: self.ago(self.bands.latency()).input,
             wet: self.bands.process(now.input),
-            ..settings
+            ..self.heard()
         };
         self.position = (self.position + 1) % self.past.len();
         moment

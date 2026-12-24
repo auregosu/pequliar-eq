@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Aureliusz Litwin
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The top of the window: undo, versions and the range of the graph.
+//! The top of the window: undo, versions, the phase and the settings of the graph.
 
 use egui::{
     Align, Align2, Button, ComboBox, Layout, Rect, Response, RichText, Sense, TextStyle, Ui, vec2,
@@ -9,7 +9,7 @@ use egui::{
 use nice_plug::{context::gui::GuiContext, prelude::Enum};
 use pequliar_dsp::LinearPhase;
 
-use super::{App, controls::choice, state::UiState, theme};
+use super::{App, controls::choice, settings::settings, state::UiState, theme};
 use crate::params::FilterLength;
 
 impl App {
@@ -20,29 +20,34 @@ impl App {
                 .strong()
                 .color(theme::CURVE),
         );
-        ui.add_space(18.0);
+        ui.add_space(10.0);
 
         if ui
             .add_enabled(self.editing.can_undo(), Button::new("Undo"))
+            .on_hover_text("Ctrl+Z")
             .clicked()
         {
             self.editing.undo(host);
         }
         if ui
             .add_enabled(self.editing.can_redo(), Button::new("Redo"))
+            .on_hover_text("Shift+Ctrl+Z")
             .clicked()
         {
             self.editing.redo(host);
         }
-        ui.add_space(12.0);
+        ui.add_space(8.0);
 
+        // The project may have changed this as well.
+        self.shared.set_b_active(state.b_is_active);
         if version_switch(ui, state.b_is_active).clicked() {
+            state.b_is_active = !state.b_is_active;
+            self.shared.set_b_active(state.b_is_active);
             // A version that was never touched starts as a copy.
             let current = self.editing.save();
             if let Some(other) = state.other_version.replace(current) {
                 self.editing.load(&other, host);
             }
-            state.b_is_active = !state.b_is_active;
         }
         let copy_to = if state.b_is_active {
             "Copy to A"
@@ -51,9 +56,12 @@ impl App {
         };
         if ui.button(copy_to).clicked() {
             state.other_version = Some(self.editing.save());
+            self.shared.copy_version();
         }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            settings(ui, &mut state.analyzer, self.shared.project_rate());
+            ui.add_space(8.0);
             let name = |range| format!("±{range} dB");
             ComboBox::from_id_salt("gain range")
                 .selected_text(name(state.gain_range))

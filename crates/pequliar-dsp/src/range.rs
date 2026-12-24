@@ -13,6 +13,11 @@ pub struct FrequencyRange {
 }
 
 impl FrequencyRange {
+    pub const FULL: Self = Self {
+        low: 0.0,
+        high: f64::INFINITY,
+    };
+
     /// Beyond these, an end lets everything through that anyone can hear.
     const LOWEST: f64 = 10.0;
     const HIGHEST: f64 = 20_000.0;
@@ -54,6 +59,7 @@ impl FrequencyRange {
             frequency,
             gain_db: 0.0,
             q,
+            scale: 1.0,
         })
     }
 }

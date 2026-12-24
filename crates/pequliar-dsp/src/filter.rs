@@ -6,7 +6,7 @@ use std::f64::consts::TAU;
 use crate::{
     analog::{self, Section},
     biquad::{Coefficients, half_sine},
-    matched,
+    matched, scaled,
 };
 
 /// The most biquads that one filter can need.
@@ -91,20 +91,49 @@ pub struct FilterSettings {
     /// Above zero. 1 is a normal width for a bell, and the flattest possible
     /// corner for a cut or a shelf.
     pub q: f64,
+    /// How strong the whole filter is: 1 normally, 0 for no filter at all and 2
+    /// for twice the gain. Shapes without a gain get a steeper or gentler slope
+    /// instead, and an all-pass turns a wider or narrower range.
+    pub scale: f64,
 }
 
 impl FilterSettings {
+    /// Whether the biquads of `other` have the same roles as those of this filter.
+    /// If so, the filter can turn into the other one without a click.
+    pub fn is_like(&self, other: &Self) -> bool {
+        let is_usual = |settings: &Self| settings.scale == 1.0;
+        let layout = |settings: &Self| match settings.shape {
+            Shape::Notch if settings.q < 0.5 => {
+                scaled::complex_pairs(self.two_sided_order(), settings.scale)
+            }
+            _ => 0,
+        };
+        self.shape == other.shape
+            && self.slope == other.slope
+            && is_usual(self) == is_usual(other)
+            && layout(self) == layout(other)
+    }
+
+    /// Half of the poles of a shape with two sides. They need twice as many for the
+    /// same slope as shapes with one side.
+    fn two_sided_order(&self) -> usize {
+        (self.slope.db_per_octave() / 12).max(1)
+    }
+
     /// Works out the biquads. This never allocates, so the audio thread can use
     /// it.
     pub fn design(&self, sample_rate: f64) -> Cascade {
+        if self.scale == 0.0 {
+            return Cascade::default();
+        }
         let frequency = self.frequency.min(sample_rate * 0.49);
         let center = TAU * frequency / sample_rate;
-        let gain = 10f64.powf(self.gain_db / 20.0);
+        let gain = 10f64.powf(self.gain_db * self.scale / 20.0);
         let q = self.q;
-        // A pair of poles gives 12 dB per octave on one side. Shapes with two
-        // sides need twice as many for the same slope.
+        // Every pole gives 6 dB per octave on one side.
         let order = self.slope.db_per_octave() / 6;
-        let two_sided_order = (order / 2).max(1);
+        let two_sided_order = self.two_sided_order();
+        let is_scaled = self.scale != 1.0;
 
         let mut cascade = Cascade::default();
         let mut add = |section: Section| cascade.push(matched::digital(&section, center));
@@ -112,6 +141,12 @@ impl FilterSettings {
             Shape::Bell => analog::bell(two_sided_order, gain, q, add),
             Shape::LowShelf => analog::low_shelf(order, gain, q, add),
             Shape::HighShelf => analog::high_shelf(order, gain, q, add),
+            Shape::LowCut if is_scaled => scaled::low_cut(order, self.scale, q, add),
+            Shape::HighCut if is_scaled => scaled::high_cut(order, self.scale, q, add),
+            Shape::Notch if is_scaled => scaled::notch(two_sided_order, self.scale, q, add),
+            Shape::BandPass if is_scaled => {
+                scaled::band_pass(two_sided_order, self.scale, q, add);
+            }
             Shape::LowCut => analog::low_cut(order, q, add),
             Shape::HighCut => analog::high_cut(order, q, add),
             Shape::Notch => analog::notch(two_sided_order, q, add),
@@ -143,7 +178,7 @@ impl FilterSettings {
             Shape::AllPass => {
                 let count = if order == 1 { 1 } else { two_sided_order };
                 for _ in 0..count {
-                    cascade.push(all_pass(order == 1, center, q));
+                    cascade.push(all_pass(order == 1, center, q, self.scale));
                 }
             }
         }
@@ -151,13 +186,15 @@ impl FilterSettings {
     }
 }
 
-/// Turns the phase by half the full amount at the centre.
-fn all_pass(first_order: bool, center: f64, q: f64) -> Coefficients {
+/// Turns the phase by half the full amount at the centre. Far away from it, the
+/// phase is proportional to `scale`.
+fn all_pass(first_order: bool, center: f64, q: f64, scale: f64) -> Coefficients {
     let (a1, a2) = if first_order {
-        let t = (center / 2.0).tan();
+        // This one turns everything above its centre, so that has to move.
+        let t = (center / 2.0).tan() / scale;
         ((t - 1.0) / (t + 1.0), 0.0)
     } else {
-        let alpha = center.sin() / (2.0 * q);
+        let alpha = center.sin() * scale / (2.0 * q);
         (
             -2.0 * center.cos() / (1.0 + alpha),
             (1.0 - alpha) / (1.0 + alpha),

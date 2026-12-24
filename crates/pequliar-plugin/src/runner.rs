@@ -26,7 +26,7 @@ impl Runner {
         }
         let same_kind = matches!(
             (&wanted, &self.applied),
-            (Some((new, _)), Some((old, _))) if new.shape == old.shape && new.slope == old.slope
+            (Some((new, _)), Some((old, _))) if new.is_like(old)
         );
         let (cascade, placement) = wanted
             .map(|(filter, placement)| (filter.design(sample_rate), placement))

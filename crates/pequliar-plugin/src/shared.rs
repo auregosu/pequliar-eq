@@ -12,10 +12,13 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
 };
 
-use nice_plug::prelude::AtomicF32;
+use nice_plug::prelude::{AtomicF32, Enum};
 use pequliar_dsp::{FrequencyRange, Readings};
 
-use crate::{params::BAND_COUNT, reaper::Routing};
+use crate::{
+    params::{BAND_COUNT, Sound},
+    reaper::Routing,
+};
 
 /// Must be a power of two, and hold the largest spectrum window.
 const TAP_LENGTH: usize = 16_384;
@@ -28,6 +31,11 @@ const LISTEN_TIMEOUT: u32 = 24_000;
 pub struct Shared {
     pub input: Tap,
     pub output: Tap,
+    /// The sound of another track that the user looks at.
+    pub auxiliary: Tap,
+    /// Which one that is, as the number of a [`Sound`]. The track itself, with
+    /// the number 0, stands for none.
+    shown_auxiliary: AtomicUsize,
     pub listen: ListenRequest,
     /// What the dynamics of each band are doing.
     pub activity: [Activity; BAND_COUNT],
@@ -39,6 +47,11 @@ pub struct Shared {
     /// The [`Readings`] in the order of its fields.
     readings: [AtomicF32; 7],
     restart_integrated: AtomicBool,
+    /// What the auto gain does now, in dB. NaN while it is off.
+    auto_gain: AtomicF32,
+    /// Which of the two versions of the EQ is playing.
+    is_b_active: AtomicBool,
+    version_copied: AtomicBool,
     /// What REAPER last said about the track. The audio thread never uses this.
     routing: Mutex<Option<Routing>>,
 }
@@ -48,6 +61,8 @@ impl Default for Shared {
         let shared = Self {
             input: Tap::default(),
             output: Tap::default(),
+            auxiliary: Tap::default(),
+            shown_auxiliary: AtomicUsize::new(0),
             listen: ListenRequest::default(),
             activity: Default::default(),
             sample_rate: AtomicF32::new(48_000.0),
@@ -55,6 +70,9 @@ impl Default for Shared {
             peaks: Default::default(),
             readings: Default::default(),
             restart_integrated: AtomicBool::new(false),
+            auto_gain: AtomicF32::new(f32::NAN),
+            is_b_active: AtomicBool::new(false),
+            version_copied: AtomicBool::new(false),
             routing: Mutex::default(),
         };
         shared.set_readings(&Readings::default());
@@ -90,6 +108,46 @@ impl Shared {
         self.routing
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Chooses what [`Self::auxiliary`] gets.
+    pub fn show_auxiliary(&self, sound: Option<Sound>) {
+        let number = sound.unwrap_or(Sound::Track).to_index();
+        self.shown_auxiliary.store(number, Ordering::Relaxed);
+    }
+
+    pub fn shown_auxiliary(&self) -> Option<Sound> {
+        let sound = Sound::from_index(self.shown_auxiliary.load(Ordering::Relaxed));
+        (sound != Sound::Track).then_some(sound)
+    }
+
+    /// Call this before the parameters change to those of the other version.
+    pub fn set_b_active(&self, is_b_active: bool) {
+        self.is_b_active.store(is_b_active, Ordering::Release);
+    }
+
+    pub fn is_b_active(&self) -> bool {
+        self.is_b_active.load(Ordering::Acquire)
+    }
+
+    /// Call this when the user replaces the other version with this one.
+    pub fn copy_version(&self) {
+        self.version_copied.store(true, Ordering::Release);
+    }
+
+    pub fn take_version_copied(&self) -> bool {
+        self.version_copied.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn set_auto_gain(&self, gain_db: Option<f64>) {
+        let value = gain_db.map_or(f32::NAN, |gain_db| gain_db as f32);
+        self.auto_gain.store(value, Ordering::Relaxed);
+    }
+
+    /// `None` while it is off.
+    pub fn auto_gain(&self) -> Option<f32> {
+        let value = self.auto_gain.load(Ordering::Relaxed);
+        (!value.is_nan()).then_some(value)
     }
 
     pub fn add_peak(&self, frame: [f32; 2]) {
@@ -275,6 +333,18 @@ impl Tap {
             .store(written.wrapping_add(1), Ordering::Release);
     }
 
+    /// How many samples there have been. This starts again at zero after a very long
+    /// time.
+    pub fn written(&self) -> usize {
+        self.written.load(Ordering::Acquire)
+    }
+
+    /// Whether everything in here is from after the moment when [`Self::written`] was
+    /// `start`.
+    pub fn is_new_since(&self, start: usize) -> bool {
+        self.written().wrapping_sub(start) >= TAP_LENGTH
+    }
+
     /// Copies the latest samples of one channel, oldest first.
     pub fn read(&self, channel: usize, samples: &mut [f32]) {
         let written = self.written.load(Ordering::Acquire);
@@ -351,5 +421,18 @@ mod tests {
         assert_eq!(request.get(LISTEN_TIMEOUT + 1), Some(LISTEN));
         assert_eq!(request.get(1), None);
         assert_eq!(request.get(1), None);
+    }
+
+    #[test]
+    fn a_tap_knows_when_it_is_full_of_new_samples() {
+        let tap = Tap::default();
+        tap.push([1.0; 2]);
+        let start = tap.written();
+        for _ in 1..TAP_LENGTH {
+            tap.push([0.0; 2]);
+        }
+        assert!(!tap.is_new_since(start));
+        tap.push([0.0; 2]);
+        assert!(tap.is_new_since(start));
     }
 }

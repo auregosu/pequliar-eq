@@ -30,7 +30,7 @@ const BUTTON_WIDTH: f32 = 70.0;
 impl App {
     /// `main` is the index of the main band.
     pub fn dynamics(&mut self, ui: &mut Ui, area: Rect, main: usize, host: &GuiContext) {
-        let bands = self.graph.selected.dynamic(&self.params);
+        let bands = self.graph.selected.in_dynamics_panel(&self.params);
         let Some(shown) = bands.first().copied() else {
             return;
         };

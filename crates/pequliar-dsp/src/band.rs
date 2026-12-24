@@ -9,6 +9,24 @@ use crate::{
 /// Everything that decides what a band does to the sound.
 pub type BandSettings = (FilterSettings, Placement);
 
+/// A band whose dynamics may have moved its gain.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MovedBand {
+    /// Without the dynamics.
+    pub settings: BandSettings,
+    /// How far the gain has moved, in dB.
+    pub shift_db: f64,
+}
+
+impl MovedBand {
+    /// What the band does now.
+    pub fn now(&self) -> BandSettings {
+        let (mut filter, placement) = self.settings;
+        filter.gain_db += self.shift_db;
+        (filter, placement)
+    }
+}
+
 /// How long a switch between two filters takes, in seconds.
 const FADE_TIME: f64 = 0.01;
 

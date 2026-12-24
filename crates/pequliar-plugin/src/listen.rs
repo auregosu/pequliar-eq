@@ -126,6 +126,7 @@ mod tests {
             frequency,
             gain_db,
             q: 1.0,
+            scale: 1.0,
         };
         (filter, Placement::Stereo)
     }

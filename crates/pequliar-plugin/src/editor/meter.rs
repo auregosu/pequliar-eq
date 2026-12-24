@@ -6,8 +6,8 @@
 use std::time::{Duration, Instant};
 
 use egui::{
-    Align2, Button, FontId, Rect, RichText, Sense, Shape, Stroke, Ui, UiBuilder,
-    containers::menu::MenuButton, pos2, vec2,
+    Align2, Button, CornerRadius, FontId, Margin, Rect, RichText, Sense, Shape, Stroke, Ui,
+    UiBuilder, containers::menu::MenuButton, pos2, vec2,
 };
 use pequliar_dsp::Readings;
 use serde::{Deserialize, Serialize};
@@ -15,8 +15,16 @@ use serde::{Deserialize, Serialize};
 use super::theme;
 use crate::shared::Shared;
 
-pub const WIDTH: f32 = 50.0;
-const GAP: f32 = 4.0;
+pub const WIDTH: f32 = 56.0;
+/// Around the meter.
+const MARGIN: Margin = Margin {
+    left: 4,
+    right: 6,
+    top: 10,
+    bottom: 0,
+};
+/// How far the button that hides the meter sticks out of the lower bar.
+const TAB_HEIGHT: f32 = 15.0;
 const BAR_WIDTH: f32 = 8.0;
 /// The distance between two lines of the scale, in dB.
 const SCALE_STEP: i32 = 6;
@@ -111,12 +119,29 @@ impl Meter {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, area: Rect, mode: &mut Mode, shared: &Shared) {
-        let area = Rect::from_min_max(area.min + vec2(GAP, 0.0), area.max);
-        mode_button(ui, area, mode);
-        if self.mode != *mode {
-            *self = Self::new(*mode);
+    /// Follows the sound, even while the meter is hidden, so that the highest level
+    /// is right when it comes back. Returns the level of each bar.
+    pub fn update(&mut self, ui: &Ui, mode: Mode, shared: &Shared) -> Vec<f32> {
+        if self.mode != mode {
+            *self = Self::new(mode);
         }
+        let seconds = ui.input(|input| input.stable_dt).min(0.1);
+        self.measure(shared.take_peaks(), &shared.readings(), seconds)
+    }
+
+    /// `area` is everything to the right of the graph. The button of [`tab`] covers
+    /// its lower end.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        area: Rect,
+        mode: &mut Mode,
+        levels: &[f32],
+        shared: &Shared,
+    ) {
+        let area = area - MARGIN;
+        let area = area.with_max_y(area.bottom() - TAB_HEIGHT);
+        mode_button(ui, area, mode);
 
         let hint = "Click to reset the numbers. This also starts integrated LUFS again.";
         let bars = Rect::from_min_max(area.min + vec2(0.0, 58.0), area.max - vec2(0.0, 6.0));
@@ -131,10 +156,8 @@ impl Meter {
             shared.restart_integrated();
         }
 
-        let seconds = ui.input(|input| input.stable_dt).min(0.1);
-        let levels = self.measure(shared.take_peaks(), &shared.readings(), seconds);
         draw_scale(ui, bars, self.mode);
-        draw_bars(ui, bars, self.mode, &levels);
+        draw_bars(ui, bars, self.mode, levels);
         self.draw_numbers(ui, area, levels.iter().copied().fold(NOTHING, f32::max));
     }
 
@@ -194,6 +217,46 @@ impl Meter {
             theme::DIM,
         );
     }
+}
+
+/// Where the button that hides the meter goes. `above` is everything above the
+/// lower bar.
+pub fn tab_area(above: Rect) -> Rect {
+    let column = above.with_min_x(above.right() - WIDTH) - MARGIN;
+    column.with_min_y(column.bottom() - TAB_HEIGHT)
+}
+
+/// A button that looks like a part of the lower bar.
+pub fn tab(ui: &mut Ui, area: Rect, is_shown: &mut bool) {
+    let hint = if *is_shown {
+        "Hide the meter"
+    } else {
+        "Show the meter"
+    };
+    let id = ui.scope_id().with("meter tab");
+    let response = ui.interact(area, id, Sense::click()).on_hover_text(hint);
+    if response.clicked() {
+        *is_shown = !*is_shown;
+    }
+    let (fill, color) = if response.hovered() {
+        (ui.visuals().widgets.hovered.weak_bg_fill, theme::TEXT)
+    } else {
+        (theme::PANEL, theme::DIM)
+    };
+    let corners = CornerRadius {
+        nw: 5,
+        ne: 5,
+        sw: 0,
+        se: 0,
+    };
+    ui.painter().rect_filled(area, corners, fill);
+    let arrow = area.center() + vec2(0.0, 0.5);
+    // It points to where the meter goes.
+    let side = if *is_shown { 1.0 } else { -1.0 };
+    let points = [vec2(-5.0, -2.5), vec2(0.0, 2.5), vec2(5.0, -2.5)];
+    let points = points.map(|point| arrow + point * side).to_vec();
+    ui.painter()
+        .add(Shape::line(points, Stroke::new(1.5, color)));
 }
 
 fn number(level: f32) -> String {

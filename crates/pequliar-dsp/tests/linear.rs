@@ -6,7 +6,9 @@
 
 use std::f64::consts::TAU;
 
-use pequliar_dsp::{Band, BandSettings, FilterSettings, LinearPhase, Placement, Shape, Slope};
+use pequliar_dsp::{
+    Band, BandSettings, FilterSettings, LinearPhase, MovedBand, Placement, Shape, Slope,
+};
 
 const SAMPLE_RATE: f64 = 48_000.0;
 const LENGTHS: [usize; 5] = [4_096, 8_192, 16_384, 32_768, 131_072];
@@ -18,12 +20,21 @@ fn filter(shape: Shape, frequency: f64, gain_db: f64, q: f64) -> FilterSettings 
         frequency,
         gain_db,
         q,
+        scale: 1.0,
+    }
+}
+
+/// Without dynamics.
+fn still(settings: BandSettings) -> MovedBand {
+    MovedBand {
+        settings,
+        shift_db: 0.0,
     }
 }
 
 fn linear(length: usize, bands: &[BandSettings]) -> LinearPhase {
     let mut linear = LinearPhase::new(length, SAMPLE_RATE, 24);
-    linear.set_bands(bands.iter().copied());
+    linear.set_bands(bands.iter().copied().map(still));
     linear.reset();
     linear
 }
@@ -214,7 +225,7 @@ fn a_change_is_heard_together_with_the_sound_of_that_moment() {
     assert_eq!(linear.reaction_time(), linear.latency());
     for n in 0..40_000 {
         if n == change {
-            linear.set_bands([shelf(-6.0)]);
+            linear.set_bands([still(shelf(-6.0))]);
         }
         // A constant input is the lowest frequency there is.
         let [output, _] = linear.process([1.0; 2]);
@@ -234,7 +245,7 @@ fn changes_do_not_click() {
     let mut outputs = Vec::new();
     for n in 0..60_000 {
         match n {
-            20_000 => linear.set_bands([band(12.0)]),
+            20_000 => linear.set_bands([still(band(12.0))]),
             40_000 => linear.set_bands([]),
             _ => {}
         }

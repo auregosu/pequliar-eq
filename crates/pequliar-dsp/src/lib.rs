@@ -7,9 +7,11 @@
 //! [`FilterSettings::design`] turns it into a [`Cascade`] of biquads, and a
 //! [`Band`] runs that cascade on stereo audio. [`LinearPhase`] runs all bands
 //! together without changing the phase, but with a delay. [`Dynamics`] lets the
-//! gain of a band follow the sound.
+//! gain of a band follow the sound, and [`AutoGain`] makes up for what all bands
+//! do to the loudness.
 
 mod analog;
+mod auto_gain;
 mod band;
 mod biquad;
 mod dynamics;
@@ -18,8 +20,10 @@ mod linear;
 mod matched;
 mod meter;
 mod range;
+mod scaled;
 
-pub use band::{Band, BandSettings, Placement};
+pub use auto_gain::AutoGain;
+pub use band::{Band, BandSettings, MovedBand, Placement};
 pub use biquad::{Biquad, Coefficients};
 pub use dynamics::{Curve, Dynamics, DynamicsSettings};
 pub use filter::{Cascade, FilterSettings, MAX_SECTIONS, Shape, Slope};

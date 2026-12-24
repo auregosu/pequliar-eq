@@ -18,6 +18,7 @@ pub enum Icon {
     Next,
     Duplicate,
     Bin,
+    Cross,
 }
 
 pub fn icon_button(ui: &mut Ui, icon: Icon, hint: &str) -> Response {
@@ -34,7 +35,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, hint: &str) -> Response {
     response
 }
 
-fn draw(painter: &Painter, icon: Icon, center: Pos2, color: Color32) {
+pub fn draw(painter: &Painter, icon: Icon, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.3, color);
     let line = |points: &[(f32, f32)]| {
         let points = points.iter().map(|(x, y)| center + vec2(*x, *y));
@@ -69,6 +70,10 @@ fn draw(painter: &Painter, icon: Icon, center: Pos2, color: Color32) {
             line(&[(-4.0, -3.5), (-3.3, 5.5), (3.3, 5.5), (4.0, -3.5)]);
             line(&[(-1.2, -1.0), (-1.2, 3.0)]);
             line(&[(1.2, -1.0), (1.2, 3.0)]);
+        }
+        Icon::Cross => {
+            line(&[(-3.5, -3.5), (3.5, 3.5)]);
+            line(&[(-3.5, 3.5), (3.5, -3.5)]);
         }
     }
 }

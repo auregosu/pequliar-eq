@@ -9,15 +9,20 @@ use egui::{
     containers::menu::SubMenuButton, vec2,
 };
 
-use super::{dynamics_panel::small_button, edit::Setter, theme};
+use super::{
+    dynamics_panel::small_button,
+    edit::Setter,
+    theme,
+    tracks::{auxiliary_input, cut},
+};
 use crate::{
-    params::{BandParams, MAX_FREQUENCY, MIN_FREQUENCY, Sound},
+    params::{BandParams, DetectorRange, MAX_FREQUENCY, MIN_FREQUENCY, Sound},
     reaper::Routing,
     shared::Shared,
 };
 
 /// Longer names of tracks are cut off after this many letters.
-const NAME_LENGTH: usize = 24;
+pub const NAME_LENGTH: usize = 24;
 
 /// `ask_for_routing` updates [`Shared::routing`] a moment later.
 pub fn detector_button(
@@ -29,7 +34,8 @@ pub fn detector_button(
 ) {
     let is_default = bands.iter().all(|band| {
         let dynamics = &band.dynamics;
-        dynamics.sound.value() == Sound::Track && !dynamics.custom_range.value()
+        dynamics.sound.value() == Sound::Track
+            && dynamics.detector_range.value() == DetectorRange::Band
     });
     let missing = {
         let routing = shared.routing();
@@ -114,37 +120,44 @@ fn menu(ui: &mut Ui, set: &mut Setter, bands: &[&BandParams], routing: Option<&R
 
     ui.separator();
     title(ui, "Frequencies");
-    let is_custom = bands.iter().all(|band| band.dynamics.custom_range.value());
-    let is_own = bands.iter().all(|band| !band.dynamics.custom_range.value());
-    let own = ui.selectable_label(is_own, "Band range");
-    if own
-        .on_hover_text("React to the frequencies that the band changes")
-        .clicked()
-    {
-        for band in bands {
-            set.set(&band.dynamics.custom_range, false);
-        }
-    }
-    let custom = ui.selectable_label(is_custom, "Custom range");
-    let hint = "React to other frequencies. Drag the two lines on the graph.";
-    if custom.on_hover_text(hint).clicked() {
-        for band in bands {
-            use_custom_range(band, set);
+    for (range, name, hint) in [
+        (
+            DetectorRange::Band,
+            "Band range",
+            "React to the frequencies that the band changes",
+        ),
+        (
+            DetectorRange::Custom,
+            "Custom range",
+            "React to other frequencies. Drag the two lines on the graph.",
+        ),
+        (
+            DetectorRange::Full,
+            "Full range",
+            "React to the whole sound as it is, without any filter",
+        ),
+    ] {
+        let is_current = |band: &&BandParams| band.dynamics.detector_range.value() == range;
+        let choice = ui.selectable_label(bands.iter().all(is_current), name);
+        if choice.on_hover_text(hint).clicked() {
+            for band in bands {
+                use_range(band, range, set);
+            }
         }
     }
 }
 
-fn use_custom_range(band: &BandParams, set: &mut Setter) {
+fn use_range(band: &BandParams, range: DetectorRange, set: &mut Setter) {
     let dynamics = &band.dynamics;
-    if dynamics.custom_range.value() {
-        return;
+    let is_from_band = dynamics.detector_range.value() == DetectorRange::Band;
+    if range == DetectorRange::Custom && is_from_band {
+        // Start with what it reacted to until now.
+        let range = band.target().range();
+        let limit = |end: f64| (end as f32).clamp(MIN_FREQUENCY, MAX_FREQUENCY);
+        set.set(&dynamics.trigger_low, limit(range.low));
+        set.set(&dynamics.trigger_high, limit(range.high));
     }
-    // Start with what it reacted to until now.
-    let range = band.trigger(&band.target());
-    let limit = |end: f64| (end as f32).clamp(MIN_FREQUENCY, MAX_FREQUENCY);
-    set.set(&dynamics.trigger_low, limit(range.low));
-    set.set(&dynamics.trigger_high, limit(range.high));
-    set.set(&dynamics.custom_range, true);
+    set.set(&dynamics.detector_range, range);
 }
 
 fn title(ui: &mut Ui, text: &str) {
@@ -186,18 +199,13 @@ fn channels(sound: Sound) -> String {
 }
 
 /// The channels, and the tracks that send to them.
-fn name(sound: Sound, routing: Option<&Routing>) -> String {
+pub fn name(sound: Sound, routing: Option<&Routing>) -> String {
     let Some(routing) = routing else {
-        let input = sound.auxiliary().map_or(0, |input| input + 1);
-        return format!("Auxiliary {input}");
+        return auxiliary_input(sound);
     };
     let sources = routing.sources(&sound.channels()).join(", ");
     if sources.is_empty() {
         return short(sound);
     }
-    let cut = match sources.char_indices().nth(NAME_LENGTH) {
-        Some((end, _)) => format!("{}…", &sources[..end]),
-        None => sources,
-    };
-    format!("{}  {cut}", short(sound))
+    format!("{}  {}", short(sound), cut(&sources, NAME_LENGTH))
 }
