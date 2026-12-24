@@ -5,12 +5,14 @@
 
 use std::time::{Duration, Instant};
 
-use egui::{Button, Ui};
+use egui::{Button, Response, Ui};
 
 use super::{
     controls::{choices, toggle},
     copies::{BandCopy, copied, copy},
     edit::Setter,
+    icons::Icon,
+    skin::colors,
 };
 use crate::params::{BAND_COUNT, BandParams, EqParams};
 
@@ -112,10 +114,10 @@ impl Selection {
         bands
     }
 
-    pub fn invert_gain_button(&self, ui: &mut Ui, params: &EqParams, set: &mut Setter) {
+    pub fn invert_gain_button(&self, ui: &mut Ui, params: &EqParams, set: &mut Setter) -> Response {
         let bands = self.with_gain(params);
-        let button = Button::new("Invert gain");
-        if ui.add_enabled(!bands.is_empty(), button).clicked() {
+        let response = entry(ui, !bands.is_empty(), Icon::Invert, "Invert gain");
+        if response.clicked() {
             for band in bands {
                 set.set(&band.gain, -band.gain.value());
                 let range = &band.dynamics.range;
@@ -124,12 +126,12 @@ impl Selection {
                 }
             }
         }
+        response
     }
 
     fn zero_gain_button(&self, ui: &mut Ui, params: &EqParams, set: &mut Setter) {
         let bands = self.with_gain(params);
-        let button = Button::new("Zero gain");
-        if ui.add_enabled(!bands.is_empty(), button).clicked() {
+        if entry(ui, !bands.is_empty(), Icon::ZeroGain, "Zero gain").clicked() {
             for band in bands {
                 set.set(&band.gain, 0.0);
             }
@@ -165,7 +167,7 @@ impl Selection {
             "Make dynamic"
         };
         let has_gain = !self.with_gain(params).is_empty();
-        if ui.add_enabled(has_gain, Button::new(name)).clicked() {
+        if entry(ui, has_gain, Icon::Dynamic, name).clicked() {
             self.make_dynamic(!is_dynamic, params, set);
             ui.close();
         }
@@ -241,14 +243,15 @@ impl Selection {
     /// The options for all selected bands.
     pub fn menu(&mut self, ui: &mut Ui, params: &EqParams, set: &mut Setter) {
         let bands = self.bands(params);
-        toggle(ui, set, &each(&bands, |band| &band.on), "On");
-        ui.menu_button("Shape", |ui| {
+        toggle(ui, set, &each(&bands, |band| &band.on), Icon::Power, "On");
+        let submenu = |ui: &Ui, icon: Icon, name| icon.with(ui.ctx(), name, colors().text);
+        ui.menu_button(submenu(ui, Icon::Bell, "Shape"), |ui| {
             choices(ui, set, &each(&bands, |band| &band.shape));
         });
-        ui.menu_button("Slope", |ui| {
+        ui.menu_button(submenu(ui, Icon::Slope, "Slope"), |ui| {
             choices(ui, set, &each(&bands, |band| &band.slope));
         });
-        ui.menu_button("Placement", |ui| {
+        ui.menu_button(submenu(ui, Icon::Stereo, "Placement"), |ui| {
             choices(ui, set, &each(&bands, |band| &band.placement));
         });
         ui.separator();
@@ -256,12 +259,11 @@ impl Selection {
         self.zero_gain_button(ui, params, set);
         self.dynamic_button(ui, params, set);
         ui.separator();
-        let duplicate = Button::new("Duplicate");
-        if ui.add_enabled(self.has_space(params), duplicate).clicked() {
+        if entry(ui, self.has_space(params), Icon::Duplicate, "Duplicate").clicked() {
             self.duplicate(params, set);
             ui.close();
         }
-        if ui.button(self.delete_label()).clicked() {
+        if entry(ui, true, Icon::Bin, &self.delete_label()).clicked() {
             self.delete(params, set);
             ui.close();
         }
@@ -270,7 +272,7 @@ impl Selection {
     /// The options when no band is selected.
     pub fn paste_menu(&mut self, ui: &mut Ui, params: &EqParams, set: &mut Setter) {
         let possible = !copied().is_empty() && self.has_space(params);
-        if ui.add_enabled(possible, Button::new("Paste")).clicked() {
+        if entry(ui, possible, Icon::Paste, "Paste").clicked() {
             self.paste(params, set);
             ui.close();
         }
@@ -290,4 +292,10 @@ pub fn each<'a, P>(
     param: impl Fn(&'a BandParams) -> &'a P,
 ) -> Vec<&'a P> {
     bands.iter().map(|band| param(band)).collect()
+}
+
+/// A line of a menu that does something. It is grey while that is not possible.
+fn entry(ui: &mut Ui, is_possible: bool, icon: Icon, name: &str) -> Response {
+    let atoms = icon.with(ui.ctx(), name, colors().text);
+    ui.add_enabled(is_possible, Button::new(atoms))
 }

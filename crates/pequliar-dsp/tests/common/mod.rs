@@ -15,16 +15,16 @@ use pequliar_dsp::{Band, FilterSettings, Placement};
 pub fn measure_db(settings: &FilterSettings, sample_rate: f64, frequencies: &[f64]) -> Vec<f64> {
     let mut band = Band::default();
     band.set_filter(settings.design(sample_rate), Placement::Stereo, false);
-    let response: Vec<f64> = (0..1 << 16)
-        .map(|n| band.process([if n == 0 { 1.0 } else { 0.0 }; 2])[0])
-        .collect();
+    let mut response = vec![[0.0; 2]; 1 << 16];
+    response[0] = [1.0; 2];
+    band.process(&mut response);
 
     frequencies
         .iter()
         .map(|frequency| {
             let step = TAU * frequency / sample_rate;
             let (mut re, mut im) = (0.0, 0.0);
-            for (n, sample) in response.iter().enumerate() {
+            for (n, [sample, _]) in response.iter().enumerate() {
                 let (sin, cos) = (step * n as f64).sin_cos();
                 re += sample * cos;
                 im -= sample * sin;

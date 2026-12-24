@@ -3,39 +3,41 @@
 
 //! The top of the window: undo, versions, the phase and the settings of the graph.
 
-use egui::{
-    Align, Align2, Button, ComboBox, Layout, Rect, Response, RichText, Sense, TextStyle, Ui, vec2,
-};
+use egui::{Align, Align2, Layout, Rect, Response, Sense, TextStyle, Ui, vec2};
 use nice_plug::{context::gui::GuiContext, prelude::Enum};
 use pequliar_dsp::LinearPhase;
 
-use super::{App, controls::choice, settings::settings, state::UiState, theme};
+use super::{
+    App,
+    controls::choice,
+    icons::{Icon, dropdown, icon_button},
+    keyboard::COMMAND,
+    settings::settings,
+    skin::{colors, framed},
+    state::UiState,
+};
 use crate::choices::FilterLength;
 
 impl App {
     pub fn header(&mut self, ui: &mut Ui, state: &mut UiState, host: &GuiContext) {
-        ui.label(
-            RichText::new("PEQULIAR EQ")
-                .size(16.0)
-                .strong()
-                .color(theme::CURVE),
-        );
-        ui.add_space(10.0);
+        self.about(ui);
+        ui.add_space(8.0);
 
-        if ui
-            .add_enabled(self.editing.can_undo(), Button::new("Undo"))
-            .on_hover_text("Ctrl+Z")
-            .clicked()
-        {
-            self.editing.undo(host);
-        }
-        if ui
-            .add_enabled(self.editing.can_redo(), Button::new("Redo"))
-            .on_hover_text("Shift+Ctrl+Z")
-            .clicked()
-        {
-            self.editing.redo(host);
-        }
+        ui.add_enabled_ui(self.editing.can_undo(), |ui| {
+            if icon_button(ui, Icon::Undo, format!("Undo ({COMMAND}+Z)")).clicked() {
+                self.editing.undo(host);
+            }
+        });
+        let keys = if cfg!(target_os = "windows") {
+            "Ctrl+Y".to_owned()
+        } else {
+            format!("Shift+{COMMAND}+Z")
+        };
+        ui.add_enabled_ui(self.editing.can_redo(), |ui| {
+            if icon_button(ui, Icon::Redo, format!("Redo ({keys})")).clicked() {
+                self.editing.redo(host);
+            }
+        });
         ui.add_space(8.0);
 
         // The project may have changed this as well.
@@ -49,30 +51,30 @@ impl App {
                 self.editing.load(&other, host);
             }
         }
-        let copy_to = if state.b_is_active {
-            "Copy to A"
+        let hint = if state.b_is_active {
+            "Copy this version to A"
         } else {
-            "Copy to B"
+            "Copy this version to B"
         };
-        if ui.button(copy_to).clicked() {
+        if icon_button(ui, Icon::Copy, hint).clicked() {
             state.other_version = Some(self.editing.save());
             self.shared.copy_version();
         }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             settings(ui, &mut state.analyzer, self.shared.project_rate());
-            ui.add_space(8.0);
             let name = |range| format!("±{range} dB");
-            ComboBox::from_id_salt("gain range")
-                .selected_text(name(state.gain_range))
-                .width(76.0)
-                .show_ui(ui, |ui| {
+            let shown = Icon::Range.with(ui.ctx(), name(state.gain_range), colors().text);
+            let menu = dropdown("gain range", 88.0).selected_text(shown);
+            let range = framed(ui, false, |ui| {
+                let menu = menu.show_ui(ui, |ui| {
                     for range in [3.0, 6.0, 12.0, 30.0] {
                         ui.selectable_value(&mut state.gain_range, range, name(range));
                     }
                 });
-            ui.label(RichText::new("Range").color(theme::DIM));
-            ui.add_space(8.0);
+                menu.response
+            });
+            range.on_hover_text("How many dB the graph shows");
             self.phase(ui, host);
         });
     }
@@ -98,10 +100,9 @@ impl App {
                  frequencies, but it delays the sound more.",
                 delay(current)
             );
-            ComboBox::from_id_salt("filter length")
-                .selected_text(name(current))
-                .width(116.0)
-                .show_ui(ui, |ui| {
+            let menu = dropdown("filter length", 116.0).selected_text(name(current));
+            let length = framed(ui, false, |ui| {
+                let menu = menu.show_ui(ui, |ui| {
                     for index in 0..FilterLength::variants().len() {
                         let length = FilterLength::from_index(index);
                         let text = format!("{}, {}", name(length), delay(length));
@@ -110,13 +111,14 @@ impl App {
                             ui.close();
                         }
                     }
-                })
-                .response
-                .on_hover_text(hint);
+                });
+                menu.response
+            });
+            length.on_hover_text(hint);
         }
         let hint = "Linear phase changes only the level of each frequency and not its phase, but \
                     it delays the sound";
-        choice(ui, set, &[&self.params.phase], hint, 100.0);
+        choice(ui, set, &[&self.params.phase], hint, 124.0);
     }
 }
 
@@ -135,9 +137,9 @@ fn version_switch(ui: &mut Ui, b_is_active: bool) -> Response {
         let color = if is_active {
             let fill = ui.visuals().selection.bg_fill;
             ui.painter().rect_filled(side, 4.0, fill);
-            theme::CURVE
+            colors().accent
         } else {
-            theme::DIM
+            colors().text_dim
         };
         let painter = ui.painter();
         painter.text(

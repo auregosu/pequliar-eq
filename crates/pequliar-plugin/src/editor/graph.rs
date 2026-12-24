@@ -13,7 +13,7 @@ use super::{
     draw::{self, DrawnBand},
     edit::Setter,
     fade,
-    keyboard::{ctrl_held, shift_held},
+    keyboard::{command_held, shift_held},
     scale::{HANDLE_RADIUS, Scale},
     selection::{Selection, each},
     spectrum::Spectrum,
@@ -42,6 +42,8 @@ pub struct Live<'a> {
     pub settings: &'a AnalyzerSettings,
     pub spectra: &'a [Spectrum; 2],
     pub shown: [bool; 2],
+    /// Whether to draw what all bands together do to the phase.
+    pub shows_phase: bool,
     /// How far the dynamics have moved the gain of each band, in dB.
     pub shifts: [f32; BAND_COUNT],
     /// The button that shows the meter can lie on top of the graph.
@@ -216,7 +218,11 @@ impl Graph {
         }
         let is_linear = params.linear_length().is_some();
         let selected = &self.selected;
-        draw::bands(painter, &scale, &bands, selected, hovered, is_linear);
+        let phase = draw::PhaseView {
+            shows_all: live.shows_phase,
+            is_linear,
+        };
+        draw::bands(painter, &scale, &bands, selected, hovered, phase);
         if let Some(area) = selection_box {
             draw::selection_box(painter, area);
         }
@@ -354,7 +360,7 @@ impl Graph {
             None if !is_over_background || shift_held(ui) => Vec::new(),
             _ => self.selected.bands(params),
         };
-        if ctrl_held(ui) {
+        if command_held(ui) {
             bands.retain(|band| band.filter_shape().uses_gain());
             let ranges = each(&bands, |band| &band.dynamics.range);
             wheel(ui, set, &ranges, Quantity::Gain);

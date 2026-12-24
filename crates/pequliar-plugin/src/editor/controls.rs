@@ -12,8 +12,8 @@ use std::{
 };
 
 use egui::{
-    Align2, Color32, ComboBox, CursorIcon, Direction, Event, FontId, Id, Layout, MouseWheelUnit,
-    Order, Popup, Rect, Response, Sense, Stroke, TextEdit, Ui, UiBuilder, Vec2,
+    Align2, Button, Color32, CursorIcon, Direction, Event, FontId, Id, IntoAtoms, Layout,
+    MouseWheelUnit, Order, Popup, Rect, Response, Sense, Stroke, TextEdit, Ui, UiBuilder, Vec2,
     epaint::PathShape,
     pos2,
     text::{CCursor, CCursorRange},
@@ -22,7 +22,12 @@ use egui::{
 };
 use nice_plug::params::{BoolParam, EnumParam, FloatParam, Param, enums::Enum};
 
-use super::{edit::Setter, keyboard::alt_held, theme};
+use super::{
+    edit::Setter,
+    icons::{self, HasIcon, Icon, dropdown},
+    keyboard::{alt_held, shift_held},
+    skin::{self, colors, framed},
+};
 use crate::params::MAX_GAIN;
 
 /// How far to drag for the full range, in points.
@@ -135,10 +140,27 @@ pub fn context_menu(response: &Response, contents: impl FnOnce(&mut Ui)) {
         .show(contents);
 }
 
+/// A button or a line of a menu that stays pressed while something is on.
+pub fn pressed_button(ui: &mut Ui, is_on: bool, icon: Icon, name: &str) -> Response {
+    let color = if is_on {
+        colors().accent
+    } else {
+        colors().text
+    };
+    let atoms = icon.with(ui.ctx(), name, color);
+    framed(ui, is_on, |ui| ui.add(Button::selectable(is_on, atoms)))
+}
+
 /// Turns the bands on, or off if all of them are on.
-pub fn toggle(ui: &mut Ui, set: &mut Setter, params: &[&BoolParam], name: &str) -> Response {
+pub fn toggle(
+    ui: &mut Ui,
+    set: &mut Setter,
+    params: &[&BoolParam],
+    icon: Icon,
+    name: &str,
+) -> Response {
     let on = params.iter().all(|param| param.value());
-    let response = ui.add(egui::Button::selectable(on, name));
+    let response = pressed_button(ui, on, icon, name);
     if response.clicked() {
         for param in params {
             set.set(*param, !on);
@@ -147,36 +169,45 @@ pub fn toggle(ui: &mut Ui, set: &mut Setter, params: &[&BoolParam], name: &str) 
     response
 }
 
-pub fn choice<T: Enum + PartialEq + 'static>(
+pub fn choice<T: Enum + PartialEq + HasIcon + 'static>(
     ui: &mut Ui,
     set: &mut Setter,
     params: &[&EnumParam<T>],
     name: &str,
     width: f32,
 ) {
-    let text = if is_same(params) {
-        params[0].to_string()
+    let shown = if is_same(params) {
+        let icon = params[0].value().icon();
+        icons::beside(ui.ctx(), icon, params[0].to_string(), colors().text)
     } else {
-        "Mixed".to_owned()
+        "Mixed".into_atoms()
     };
-    ComboBox::from_id_salt(params[0].name())
-        .selected_text(text)
-        .width(width)
-        .height(300.0)
-        .show_ui(ui, |ui| choices(ui, set, params))
-        .response
-        .on_hover_text(name);
+    let menu = dropdown(params[0].name(), width)
+        .selected_text(shown)
+        .height(300.0);
+    let response = framed(ui, false, |ui| {
+        menu.show_ui(ui, |ui| choices(ui, set, params)).response
+    });
+    response.on_hover_text(name);
 }
 
 /// All choices of a parameter below each other, for in a menu.
-pub fn choices<T: Enum + PartialEq + 'static>(
+pub fn choices<T: Enum + PartialEq + HasIcon + 'static>(
     ui: &mut Ui,
     set: &mut Setter,
     params: &[&EnumParam<T>],
 ) {
     let current = is_same(params).then(|| params[0].value().to_index());
     for (index, name) in T::variants().iter().enumerate() {
-        if ui.selectable_label(current == Some(index), *name).clicked() {
+        let choice = T::from_index(index);
+        let is_current = current == Some(index);
+        let color = if is_current {
+            colors().accent
+        } else {
+            colors().text
+        };
+        let atoms = icons::beside(ui.ctx(), choice.icon(), *name, color);
+        if ui.selectable_label(is_current, atoms).clicked() {
             for param in params {
                 set.set(*param, T::from_index(index));
             }
@@ -250,20 +281,20 @@ pub fn gain_knob(
     let end = |by: f32| gain.preview_normalized((gain.value() + by).clamp(-MAX_GAIN, MAX_GAIN));
     let ring = |ends, width, color| arc(ui, circle, RING_DISTANCE, ends, width, color);
     let ring_color = if is_ring_hovered {
-        theme::DIM
+        colors().text_dim
     } else {
-        theme::GRID_CENTER
+        colors().border
     };
     ring((0.0, 1.0), 1.5, ring_color);
     ring((end(0.0), end(range_db)), 3.0, color.gamma_multiply(0.6));
-    ring((end(0.0), end(shift)), 3.0, theme::CURVE);
+    ring((end(0.0), end(shift)), 3.0, colors().accent);
     // The ring is open at the bottom.
     ui.painter().text(
         circle.center() + vec2(0.0, circle.height() / 2.0 - 3.0),
         Align2::CENTER_CENTER,
         "Range",
         FontId::proportional(9.5),
-        theme::DIM,
+        colors().text_dim,
     );
     let area = places.name.translate(vec2(0.0, 1.0));
     typed_value(ui, set, ranges, Quantity::Gain, area);
@@ -320,9 +351,9 @@ impl KnobPlaces {
 
 fn knob_name(ui: &Ui, places: &KnobPlaces, name: &str) {
     let color = if ui.is_enabled() {
-        theme::DIM
+        colors().text_dim
     } else {
-        theme::GRID_CENTER
+        colors().border
     };
     ui.painter().text(
         places.name.center_top() - vec2(0.0, 1.0),
@@ -348,15 +379,15 @@ pub fn slider(ui: &Ui, set: &mut Setter, param: &FloatParam, area: Rect) -> Resp
     let start = x(param.default_normalized_value());
     let end = x(param.unmodulated_normalized_value());
     let painter = ui.painter();
-    painter.rect_filled(bar, 3.0, theme::GRID_CENTER);
+    painter.rect_filled(bar, 3.0, colors().border);
     let filled = Rect::from_x_y_ranges(start.min(end)..=start.max(end), bar.y_range());
-    painter.rect_filled(filled, 0.0, theme::CURVE.gamma_multiply(0.6));
-    painter.vline(start, bar.y_range(), Stroke::new(1.0, theme::DIM));
+    painter.rect_filled(filled, 0.0, colors().accent.gamma_multiply(0.6));
+    painter.vline(start, bar.y_range(), Stroke::new(1.0, colors().text_dim));
     let handle = Rect::from_center_size(pos2(end, area.center().y), vec2(4.0, area.height()));
     let color = if response.hovered() || response.dragged() {
-        theme::CURVE
+        colors().accent
     } else {
-        theme::TEXT
+        colors().text
     };
     painter.rect_filled(handle, 2.0, color);
     response
@@ -421,12 +452,21 @@ pub fn wheel_clicks(ui: &Ui) -> f32 {
         return 0.0;
     }
     // egui's own scrolling changes its meaning while Ctrl or Shift is held.
+    // So does macOS, where a wheel scrolls sideways with Shift.
+    let is_sideways = cfg!(target_os = "macos") && shift_held(ui);
     let clicks: f32 = ui.input(|input| {
         let clicks = input.events.iter().map(|event| match event {
-            Event::MouseWheel { unit, delta, .. } => match unit {
-                MouseWheelUnit::Point => delta.y / 50.0,
-                MouseWheelUnit::Line | MouseWheelUnit::Page => delta.y,
-            },
+            Event::MouseWheel { unit, delta, .. } => {
+                let turned = if is_sideways {
+                    delta.x + delta.y
+                } else {
+                    delta.y
+                };
+                match unit {
+                    MouseWheelUnit::Point => turned / 50.0,
+                    MouseWheelUnit::Line | MouseWheelUnit::Page => turned,
+                }
+            }
             _ => 0.0,
         });
         clicks.sum()
@@ -483,10 +523,10 @@ fn draw_knob(ui: &Ui, area: Rect, param: &FloatParam, color: Color32) {
     let color = if ui.is_enabled() {
         color
     } else {
-        theme::GRID_CENTER
+        colors().border
     };
     let value = param.unmodulated_normalized_value();
-    arc(ui, area, 0.0, (0.0, 1.0), 3.0, theme::GRID_CENTER);
+    arc(ui, area, 0.0, (0.0, 1.0), 3.0, colors().border);
     // Gain fills from the middle, the others from the left.
     let start = if param.default_plain_value() == 0.0 {
         0.5
@@ -497,14 +537,17 @@ fn draw_knob(ui: &Ui, area: Rect, param: &FloatParam, color: Color32) {
 
     let center = area.center();
     let radius = area.width() / 2.0 - 3.0;
-    ui.painter()
-        .circle_filled(center, radius - 5.0, ui.visuals().widgets.inactive.bg_fill);
+    let face = Rect::from_center_size(center, Vec2::splat(2.0 * (radius - 5.0)));
+    if !skin::knob(ui.painter(), face) {
+        let fill = ui.visuals().widgets.inactive.bg_fill;
+        ui.painter().circle_filled(center, radius - 5.0, fill);
+    }
     let direction = vec2(knob_angle(value).cos(), knob_angle(value).sin());
     // The line gets shorter with the knob.
     let line = [radius * 0.46, radius - 7.0];
     ui.painter().line_segment(
         line.map(|distance| center + direction * distance),
-        Stroke::new(2.0, theme::TEXT),
+        Stroke::new(2.0, colors().text),
     );
 }
 
@@ -549,9 +592,9 @@ fn typed(
         let response = ui.interact(area, id.with("label"), Sense::click_and_drag());
         drag(ui, set, params, quantity, &response);
         let color = match (ui.is_enabled(), response.hovered()) {
-            (false, _) => theme::GRID_CENTER,
-            (true, false) => theme::TEXT,
-            (true, true) => theme::CURVE,
+            (false, _) => colors().border,
+            (true, false) => colors().text,
+            (true, true) => colors().accent,
         };
         ui.painter().text(
             area.center(),

@@ -18,6 +18,9 @@ const AVERAGE_TIME: f64 = 3.0;
 const PAUSE: f64 = 12.0;
 const PAUSE_WEIGHT: f64 = 0.1;
 
+/// The sound is copied in pieces of at most this many samples.
+const CHUNK: usize = 64;
+
 /// How the gain gets from one end of its range to the other while the level rises
 /// from the lower threshold to the upper one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,10 +143,17 @@ impl Dynamics {
         }
         // Averaging over about one wave gives a steady level for a steady tone.
         let share = share(1.0 / self.sample_rate, period.clamp(0.0005, 0.025));
-        for frame in frames {
-            let heard = self.filter.process(settings.placement.part_of(*frame));
-            for (power, sample) in self.power.iter_mut().zip(heard) {
-                *power += (sample * sample - *power) * share;
+        for frames in frames.chunks(CHUNK) {
+            let mut heard = [[0.0; 2]; CHUNK];
+            let heard = &mut heard[..frames.len()];
+            for (heard, frame) in heard.iter_mut().zip(frames) {
+                *heard = settings.placement.part_of(*frame);
+            }
+            self.filter.process(heard);
+            for frame in heard {
+                for (power, sample) in self.power.iter_mut().zip(frame) {
+                    *power += (*sample * *sample - *power) * share;
+                }
             }
         }
     }

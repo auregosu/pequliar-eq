@@ -3,6 +3,8 @@
 
 //! Changes a number without a sudden jump, which could be heard as a click.
 
+use pequliar_dsp::db_to_gain;
+
 /// Moves to a new value in a straight line.
 #[derive(Default)]
 pub struct Ramp {
@@ -31,8 +33,18 @@ impl Ramp {
     }
 
     /// Reaches `target` after this many samples.
-    pub fn glide(&mut self, target: f64, samples: usize) {
+    fn glide(&mut self, target: f64, samples: usize) {
         self.set_target(target, (target - self.value).abs() / samples.max(1) as f64);
+    }
+
+    /// Multiplies each of these by the next value.
+    pub fn apply(&mut self, samples: &mut [f64]) {
+        if self.is_at(1.0) {
+            return;
+        }
+        for sample in samples {
+            *sample *= self.next();
+        }
     }
 
     pub fn next(&mut self) -> f64 {
@@ -43,5 +55,38 @@ impl Ramp {
 
     pub fn finish(&mut self) {
         self.value = self.target;
+    }
+}
+
+/// Moves to a new gain in decibels.
+#[derive(Default)]
+pub struct Gain {
+    db: f64,
+    multiplier: Ramp,
+}
+
+impl Gain {
+    pub fn at(db: f64) -> Self {
+        Self {
+            db,
+            multiplier: Ramp::at(db_to_gain(db)),
+        }
+    }
+
+    pub fn db(&self) -> f64 {
+        self.db
+    }
+
+    /// Reaches a gain after this many samples.
+    pub fn glide(&mut self, db: f64, samples: usize) {
+        if db != self.db {
+            self.db = db;
+            self.multiplier.glide(db_to_gain(db), samples);
+        }
+    }
+
+    /// Multiplies each of these by the gain at that moment.
+    pub fn apply(&mut self, samples: &mut [f64]) {
+        self.multiplier.apply(samples);
     }
 }

@@ -1,52 +1,190 @@
-# Pushing a tag such as v0.1.0 builds the plugin and publishes it on GitHub.
+# Builds the plugin for Linux, Windows and macOS. Pushing a tag such as v0.1.0
+# also publishes it on GitHub. To only try the builds, choose this under Actions
+# and press "Run workflow". The files are then at the bottom of the page of that run.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  prepare:
     runs-on: ubuntu-24.04
+    outputs:
+      name: ${{ steps.version.outputs.name }}
     steps:
       - uses: actions/checkout@v7
 
-      - name: Compare the tag with the version in Cargo.toml
+      - name: Read the version in Cargo.toml and compare it with the tag
+        id: version
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
-          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version."
             exit 1
           fi
+          echo "name=pequliar-eq-$version" >> "$GITHUB_OUTPUT"
+
+      # One list for all systems, so it also names libraries that only one needs.
+      - name: Collect the licenses of the libraries
+        run: |
+          cargo install --locked --version 0.9.3 --features cli cargo-about
+          cargo about generate --locked --fail \
+            --manifest-path crates/pequliar-plugin/Cargo.toml --config about.toml \
+            --output-file THIRD-PARTY-LICENSES.txt about.hbs
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: licenses
+          path: THIRD-PARTY-LICENSES.txt
+
+  linux:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    env:
+      NAME: ${{ needs.prepare.outputs.name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
+          path: ${{ env.NAME }}
 
       # A Linux library doesn't load on systems that are older than the one it
       # was built on. So build on an older one, Debian 12.
-      - name: Test, build and collect the licenses of the libraries
+      - name: Test and build
         run: |
           docker run --rm --volume "$PWD:/pequliar" --workdir /pequliar rust:1-bookworm sh -ec "
             cargo test --locked
             cargo build --locked --release -p pequliar-plugin
-            cargo install --locked --version 0.9.3 --features cli cargo-about
-            cargo about generate --locked --fail \
-              --manifest-path crates/pequliar-plugin/Cargo.toml --config about.toml \
-              --output-file target/THIRD-PARTY-LICENSES.txt about.hbs
           "
+
+      - name: Pack
+        run: |
+          bash scripts/bundle.sh target/release/libpequliar_plugin.so "$NAME" "$NAME"
+          cp LICENSE README.md "$NAME"
+          tar -czf "$NAME-linux-x86_64.tar.gz" "$NAME"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.NAME }}-linux-x86_64.tar.gz
+          archive: false
+
+  windows:
+    needs: prepare
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    env:
+      NAME: ${{ needs.prepare.outputs.name }}
+      # Put Microsoft's C library into the plugin. Otherwise it doesn't load on
+      # computers where that isn't installed.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
+          path: ${{ env.NAME }}
+
+      - name: Test and build
+        run: |
+          cargo test --locked
+          cargo build --locked --release -p pequliar-plugin
+
+      - name: Pack
+        run: |
+          bash scripts/bundle.sh target/release/pequliar_plugin.dll "$NAME" "$NAME"
+          cp LICENSE README.md "$NAME"
+          7z a "$NAME-windows-x86_64.zip" "$NAME"
+
+      - name: Check that both formats load
+        run: |
+          python -c "
+          import ctypes, os
+          ctypes.CDLL(os.path.abspath('$NAME/pequliar-eq.clap')).clap_entry
+          vst3 = '$NAME/pequliar-eq.vst3/Contents/x86_64-win/pequliar-eq.vst3'
+          ctypes.CDLL(os.path.abspath(vst3)).GetPluginFactory
+          "
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.NAME }}-windows-x86_64.zip
+          archive: false
+
+  macos:
+    needs: prepare
+    runs-on: macos-26
+    env:
+      NAME: ${{ needs.prepare.outputs.name }}
+      # The oldest macOS that the plugin should run on.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: licenses
+          path: ${{ env.NAME }}
+
+      - name: Test
+        run: cargo test --locked
+
+      # Macs have either Apple's or Intel's processors. One file can serve both.
+      - name: Build
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --locked --release -p pequliar-plugin \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin
+          lipo -create -output target/libpequliar_plugin.dylib \
+            target/{aarch64,x86_64}-apple-darwin/release/libpequliar_plugin.dylib
+
+      - name: Pack
+        run: |
+          bash scripts/bundle.sh target/libpequliar_plugin.dylib "$NAME" "$NAME"
+          cp LICENSE README.md "$NAME"
+          zip -qr "$NAME-macos-universal.zip" "$NAME"
+
+      - name: Check that both formats load and are signed
+        run: |
+          plutil -lint "$NAME"/*/Contents/Info.plist
+          codesign --verify --strict "$NAME/pequliar-eq.clap" "$NAME/pequliar-eq.vst3"
+          python3 -c "
+          import ctypes
+          ctypes.CDLL('$NAME/pequliar-eq.clap/Contents/MacOS/pequliar-eq').clap_entry
+          ctypes.CDLL('$NAME/pequliar-eq.vst3/Contents/MacOS/pequliar-eq').GetPluginFactory
+          "
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.NAME }}-macos-universal.zip
+          archive: false
+
+  # Only once all systems are built, so that a release is never incomplete.
+  publish:
+    if: github.event_name == 'push'
+    needs: [prepare, linux, windows, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      NAME: ${{ needs.prepare.outputs.name }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ env.NAME }}-*
+          merge-multiple: true
+          # Keep the zip files as they are.
+          skip-decompress: true
 
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          version=${GITHUB_REF_NAME#v}
-          folder=pequliar-eq-$version
-          # The library is a CLAP and a VST3 at the same time.
-          vst3="$folder/pequliar-eq.vst3/Contents/x86_64-linux"
-          mkdir -p "$vst3"
-          cp target/release/libpequliar_plugin.so "$folder/pequliar-eq.clap"
-          cp target/release/libpequliar_plugin.so "$vst3/pequliar-eq.so"
-          cp LICENSE README.md target/THIRD-PARTY-LICENSES.txt "$folder"
-          tar -czf "$folder-linux-x86_64.tar.gz" "$folder"
-          gh release create "$GITHUB_REF_NAME" "$folder-linux-x86_64.tar.gz" --verify-tag \
-            --title "Pequliar EQ $version" --generate-notes
+          gh release create "$GITHUB_REF_NAME" "$NAME"-* --verify-tag \
+            --title "Pequliar EQ ${GITHUB_REF_NAME#v}" --generate-notes

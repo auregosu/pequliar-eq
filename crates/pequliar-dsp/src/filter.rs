@@ -241,11 +241,11 @@ impl Cascade {
             .log10()
     }
 
-    /// How far an all-pass turns the phase at `frequency`, in degrees. It goes
-    /// down from 0, past -360 if there is more than one full turn. This means
-    /// nothing for other shapes.
-    pub fn all_pass_phase_at(&self, sample_rate: f64, frequency: f64) -> f64 {
-        let phase = |section: &Coefficients| section.all_pass_phase_at(sample_rate, frequency);
+    /// How far this turns the phase at `frequency`, in degrees. It goes on past 360 or
+    /// -360 if there is more than one full turn. Where a notch or a cut leaves nothing of
+    /// the sound, it jumps by half a turn.
+    pub fn phase_at(&self, sample_rate: f64, frequency: f64) -> f64 {
+        let phase = |section: &Coefficients| section.phase_at(sample_rate, frequency);
         self.sections().iter().map(phase).sum::<f64>().to_degrees()
     }
 

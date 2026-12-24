@@ -19,14 +19,15 @@ const SILENT: Coefficients = Coefficients {
 #[track_caller]
 fn assert_impulse_response(coefficients: Coefficients, expected: &[f64]) {
     let mut filter = Biquad::default();
-    let actual: Vec<f64> = (0..expected.len())
-        .map(|n| filter.process(&coefficients, if n == 0 { 1.0 } else { 0.0 }))
-        .collect();
+    // The right channel is upside down, to see that both work.
+    let mut frames = vec![[0.0; 2]; expected.len()];
+    frames[0] = [1.0, -1.0];
+    filter.process(&coefficients, &mut frames);
 
-    for (n, (a, e)) in actual.iter().zip(expected).enumerate() {
+    for (n, ([left, right], e)) in frames.iter().zip(expected).enumerate() {
         assert!(
-            (a - e).abs() < 1e-12,
-            "sample {n}: expected {e}, got {a}\nfull output: {actual:?}"
+            (left - e).abs() < 1e-12 && *right == -left,
+            "sample {n}: expected {e}, got {left} and {right}\nfull output: {frames:?}"
         );
     }
 }
@@ -78,4 +79,15 @@ fn all_five_coefficients_work_together() {
         a2: 0.25,
     };
     assert_impulse_response(coefficients, &[1.0, 1.0, 0.5, 0.0, -0.125]);
+}
+
+/// Without the input terms, a biquad only multiplies. So the output shows the way
+/// that `b0` takes.
+#[test]
+fn gliding_goes_evenly_to_the_new_coefficients() {
+    let from = Coefficients { b0: 1.0, ..SILENT };
+    let to = Coefficients { b0: 3.0, ..SILENT };
+    let mut frames = [[1.0; 2]; 4];
+    Biquad::default().glide(&from, &to, &mut frames);
+    assert_eq!(frames.map(|[left, _]| left), [1.5, 2.0, 2.5, 3.0]);
 }

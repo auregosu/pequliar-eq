@@ -1,0 +1,32 @@
+{
+    "text": "#d8dce4ff",
+    "text-dim": "#8a919eff",
+    "accent": "#f4c95dff",
+    "warning": "#e85d5dff",
+    "background": "#15171cff",
+    "panel": "#1e2128ff",
+    "border": "#3a404cff",
+    "button": "#2a2e37ff",
+    "button-hover": "#363b46ff",
+    "button-pressed": "#424855ff",
+    "button-on": "#f4c95d47",
+    "graph": "#0f1115ff",
+    "graph-edge": "#000000ff",
+    "grid": "#23272fff",
+    "zero-line": "#3a404cff",
+    "curve": "#f4c95dff",
+    "spectrum-before": "#c97be8ff",
+    "spectrum-after": "#4f9da6ff",
+    "listen": "#ff3b3bff",
+    "meter": "#4f9da6ff",
+    "bands": [
+        "#6fc3dfff",
+        "#e88d67ff",
+        "#9bd17aff",
+        "#c78be0ff",
+        "#e5c05cff",
+        "#7d9cf0ff",
+        "#e87fa6ff",
+        "#5fc9a8ff"
+    ]
+}

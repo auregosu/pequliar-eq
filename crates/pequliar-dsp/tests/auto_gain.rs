@@ -48,11 +48,9 @@ fn band(shape: Shape, frequency: f64, gain_db: f64, placement: Placement) -> Ban
     (filter, placement)
 }
 
-fn loudness(sound: impl IntoIterator<Item = [f64; 2]>) -> f64 {
+fn loudness(sound: &[[f64; 2]]) -> f64 {
     let mut meter = Meter::new(SAMPLE_RATE);
-    for frame in sound {
-        meter.process(frame, true);
-    }
+    meter.process(sound, true);
     meter.readings().short_term
 }
 
@@ -81,9 +79,7 @@ fn run(sound: &[[f64; 2]], bands: &[BandSettings]) -> Vec<[f64; 2]> {
     for (filter, placement) in bands {
         let mut band = Band::default();
         band.set_filter(filter.design(SAMPLE_RATE), *placement, false);
-        for frame in &mut output {
-            *frame = band.process(*frame);
-        }
+        band.process(&mut output);
     }
     output
 }
@@ -114,10 +110,10 @@ fn the_result_is_as_loud_as_the_original() {
         ],
     ];
     for (name, sound) in &sounds {
-        let original = loudness(sound.iter().copied());
+        let original = loudness(sound);
         for bands in &settings {
             let gain = gain_db(sound, bands);
-            let result = loudness(run(sound, bands)) + gain;
+            let result = loudness(&run(sound, bands)) + gain;
             let wrong = result - original;
             if gain == 36.0 && wrong < 0.0 {
                 // The bands leave so little that this is the limit.
@@ -155,10 +151,14 @@ fn it_measures_what_the_settings_do_not_say() {
     let sound = sound(1.0, 0.1, 0.03);
     let mut auto = AutoGain::new(SAMPLE_RATE, 1);
     auto.set_measuring(true);
-    for (n, frame) in sound.iter().enumerate() {
-        auto.measure(*frame, frame.map(|sample| sample / 2.0));
-        if n > 8_192 && n % auto.interval() == 0 {
-            listen(&mut auto, &sound[..n]);
+    let half: Vec<_> = sound.iter().map(|frame| frame.map(|x| x / 2.0)).collect();
+    let interval = auto.interval();
+    let parts = sound.chunks(interval).zip(half.chunks(interval));
+    for (number, (before, after)) in parts.enumerate() {
+        auto.measure(before, after);
+        let end = number * interval + before.len();
+        if end > 8_192 {
+            listen(&mut auto, &sound[..end]);
         }
     }
     assert!((auto.gain_db() - 6.02).abs() < 0.01, "{}", auto.gain_db());

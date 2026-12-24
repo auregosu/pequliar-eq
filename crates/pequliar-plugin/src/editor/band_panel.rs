@@ -15,9 +15,10 @@ use super::{
     App,
     controls::{Quantity, WHEEL_PAUSE, choice, gain_knob, knob},
     draw, dynamics_panel, fade,
-    icons::{self, Icon, icon_button},
+    icons::{Icon, colored_button, icon_button},
+    keyboard::{ALT, COMMAND},
     selection::each,
-    theme,
+    skin::{colors, framed},
 };
 use crate::params::BandParams;
 
@@ -36,15 +37,6 @@ const SIDE_WIDTH: f32 = 120.0;
 const FLAP_WIDTH: f32 = 20.0;
 /// How visible the box is while it lets the user reach the graph behind it.
 const GHOST: f32 = 0.25;
-
-const HINT: &str = "Double-click the graph to add a band. Drag it to move it, scroll over it to \
-                    change its Q, and right-click it for more.\n\
-                    Click \"DYNAMICS\" beside the settings of a band to make its gain follow the \
-                    sound, or scroll over the band with Ctrl.\n\
-                    Drag over an empty space to select several bands. Hold Ctrl to drag a band in \
-                    only one direction.\n\
-                    Hold Alt for finer steps, and Shift to hear only the frequencies under the \
-                    mouse. Scroll to hear more or less of them.";
 
 /// What to do once the box is drawn, because it changes the selection.
 enum Action {
@@ -168,14 +160,14 @@ impl App {
             self.shown_dynamics = None;
         }
         let color = match (is_possible, response.hovered()) {
-            (false, _) => theme::GRID_CENTER,
-            (true, false) => theme::DIM,
-            (true, true) => theme::CURVE,
+            (false, _) => colors().border,
+            (true, false) => colors().text_dim,
+            (true, true) => colors().accent,
         };
         let painter = ui.painter();
         draw::flap(painter, area);
         if is_dynamic {
-            icons::draw(painter, Icon::Cross, area.center(), color);
+            Icon::Close.paint(painter, area.center(), 12.0, color);
         } else {
             draw::vertical_text(painter, area.center(), "DYNAMICS", color);
         }
@@ -188,7 +180,7 @@ impl App {
 
         let is_on = are_on(&bands);
         let hint = if is_on { "Turn off" } else { "Turn on" };
-        if icon_button(ui, Icon::Power(color(main, &bands)), hint).clicked() {
+        if colored_button(ui, Icon::Power, color(main, &bands), hint).clicked() {
             for band in &bands {
                 set.set(&band.on, !is_on);
             }
@@ -255,10 +247,10 @@ impl App {
                 }
             });
             // Always equally wide, so that the arrows stay under the mouse.
-            let (place, label) = ui.allocate_exact_size(vec2(52.0, 20.0), Sense::hover());
+            let (place, label) = ui.allocate_exact_size(vec2(46.0, 20.0), Sense::hover());
             let name = ui.painter().layout_job(band_name(main, bands.len() - 1));
             let corner = place.center() - name.size() / 2.0;
-            ui.painter().galley(corner, name, theme::TEXT);
+            ui.painter().galley(corner, name, colors().text);
             if bands.len() > 1 {
                 label.on_hover_text(format!("{} bands are selected", bands.len()));
             }
@@ -268,7 +260,7 @@ impl App {
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if icon_button(ui, Icon::Bin, &selected.delete_label()).clicked() {
+                if icon_button(ui, Icon::Bin, selected.delete_label()).clicked() {
                     action = Some(Action::Delete);
                 }
             });
@@ -276,7 +268,9 @@ impl App {
         let placements = each(&bands, |band| &band.placement);
         choice(ui, set, &placements, "Placement", SIDE_WIDTH);
         ui.horizontal(|ui| {
-            selected.invert_gain_button(ui, &self.params, set);
+            framed(ui, false, |ui| {
+                selected.invert_gain_button(ui, &self.params, set)
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(selected.has_space(&self.params), |ui| {
                     if icon_button(ui, Icon::Duplicate, "Duplicate").clicked() {
@@ -297,16 +291,26 @@ fn hint(ui: &Ui, graph: Rect, is_empty: bool) {
     }
     let mut painter = ui.painter().clone();
     painter.multiply_opacity(opacity);
+    let text = format!(
+        "Double-click the graph to add a band. Drag it to move it, scroll over it to change its \
+         Q, and right-click it for more.\n\
+         Click \"DYNAMICS\" beside the settings of a band to make its gain follow the sound, or \
+         scroll over the band with {COMMAND}.\n\
+         Drag over an empty space to select several bands. Hold {COMMAND} to drag a band in only \
+         one direction.\n\
+         Hold {ALT} for finer steps, and Shift to hear only the frequencies under the mouse. \
+         Scroll to hear more or less of them."
+    );
     let mut text = LayoutJob::simple(
-        HINT.to_owned(),
+        text,
         FontId::proportional(12.5),
-        theme::DIM,
+        colors().text_dim,
         graph.width() - 40.0,
     );
     text.halign = Align::Center;
     let text = painter.layout_job(text);
     let place = graph.center_top() + vec2(0.0, 30.0);
-    painter.galley(place, text, theme::DIM);
+    painter.galley(place, text, colors().text_dim);
 }
 
 /// The number of the main band, and how many `others` are selected.
@@ -317,9 +321,13 @@ fn band_name(main: usize, others: usize) -> LayoutJob {
     };
     let mut name = LayoutJob::default();
     let number = (main + 1).to_string();
-    name.append(&number, 0.0, format(18.0, theme::band_color(main)));
+    name.append(&number, 0.0, format(18.0, colors().band(main)));
     if others > 0 {
-        name.append(&format!("(+{others})"), 4.0, format(12.0, theme::DIM));
+        name.append(
+            &format!("(+{others})"),
+            4.0,
+            format(12.0, colors().text_dim),
+        );
     }
     name
 }
@@ -328,7 +336,7 @@ fn band_name(main: usize, others: usize) -> LayoutJob {
 fn column(ui: &mut Ui, area: Rect, contents: impl FnOnce(&mut Ui)) {
     let area = area.shrink2(vec2(0.0, 10.0));
     ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
-        ui.spacing_mut().item_spacing.y = 12.0;
+        ui.spacing_mut().item_spacing.y = 11.0;
         contents(ui);
     });
 }
@@ -340,9 +348,9 @@ fn are_on(bands: &[&BandParams]) -> bool {
 /// The color for the controls. It is grey while the bands are off.
 fn color(main: usize, bands: &[&BandParams]) -> Color32 {
     if are_on(bands) {
-        theme::band_color(main)
+        colors().band(main)
     } else {
-        theme::DIM
+        colors().text_dim
     }
 }
 

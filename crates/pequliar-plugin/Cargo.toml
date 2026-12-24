@@ -10,6 +10,11 @@ publish.workspace = true
 # A plugin is a C-style dynamic library that the DAW loads while it runs.
 crate-type = ["cdylib"]
 
+[features]
+# Loads the pictures from the folder `assets` whenever the window opens, instead of
+# putting them into the plugin. For people who paint them: see `assets/README.md`.
+paint = []
+
 [dependencies]
 pequliar-dsp = { path = "../pequliar-dsp" }
 
@@ -17,7 +22,14 @@ egui = { version = "0.37", default-features = false, features = ["default_fonts"
 nice-plug-egui = "0.6"
 keyboard-types = "0.8"
 realfft = "3"
+# Draws vector graphics, without support for text and photos in them.
+resvg = { version = "0.51", default-features = false }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# To look for a new version. `ring` is much smaller than the default cryptography, and
+# the certificates are those of the system.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+ureq = { version = "3", default-features = false, features = ["platform-verifier", "rustls-no-provider"] }
 
 [dependencies.nice-plug]
 version = "0.4.2"
@@ -30,5 +42,12 @@ features = [
     "assert_process_allocs",
 ]
 
+# To ask the system which keys are held.
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSEvent"] }

@@ -3,13 +3,14 @@
 
 //! What the spectrum shows: the menu, and a button for each of the two sounds.
 
-use egui::{Button, Color32, ComboBox, RichText, Ui, vec2};
+use egui::{Button, Color32, RichText, Ui, vec2};
 
 use super::{
     App, detector,
+    icons::dropdown,
+    skin::{colors, framed},
     spectrum::Source,
     state::AnalyzerSettings,
-    theme,
     tracks::{cut, track_names},
 };
 use crate::choices::Sound;
@@ -42,14 +43,14 @@ impl App {
         for (index, (shown, name)) in shown.into_iter().zip(names(source)).enumerate() {
             // Each button has the color of its spectrum.
             let (fill, text) = if *shown {
-                (theme::SPECTRA[index].gamma_multiply(0.4), theme::TEXT)
+                (colors().spectra()[index].gamma_multiply(0.4), colors().text)
             } else {
-                (Color32::TRANSPARENT, theme::DIM)
+                (Color32::TRANSPARENT, colors().text_dim)
             };
             let button = Button::new(RichText::new(cut(&name, BUTTON_LETTERS)).color(text))
                 .fill(fill)
                 .min_size(vec2(56.0, 0.0));
-            let response = ui.add(button);
+            let response = framed(ui, false, |ui| ui.add(button));
             if response.clicked() {
                 *shown = !*shown;
             }
@@ -74,13 +75,13 @@ impl App {
             if self.freeze {
                 ui.disable();
             }
-            let menu = ComboBox::from_id_salt("source")
+            let menu = dropdown("source", MENU_WIDTH)
                 .selected_text(name(source))
-                .width(MENU_WIDTH)
                 .truncate()
                 // Enough for all choices without scrolling.
-                .height(400.0)
-                .show_ui(ui, |ui| {
+                .height(400.0);
+            let response = framed(ui, false, |ui| {
+                let menu = menu.show_ui(ui, |ui| {
                     let mut choice = |ui: &mut Ui, choice: Source| {
                         if ui
                             .selectable_label(source == choice, name(choice))
@@ -99,11 +100,13 @@ impl App {
                         choice(ui, Source::Tracks(*sound));
                     }
                 });
-            if menu.response.clicked() {
+                menu.response
+            });
+            if response.clicked() {
                 // The user may have renamed one of the other tracks.
-                (self.ask_for_routing)();
+                (self.errands.ask_for_routing)();
             }
-            menu.response.on_hover_text(
+            response.on_hover_text(
                 "What the spectrum shows. This doesn't change the sound. Other tracks are here \
                  while a dynamic band reacts to them.",
             );

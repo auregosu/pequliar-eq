@@ -8,15 +8,16 @@ use std::time::{Duration, Instant};
 
 use egui::{
     Align, Align2, Button, CornerRadius, FontId, Frame, Id, Popup, PopupCloseBehavior, Rect,
-    RectAlign, Response, RichText, Sense, SetOpenCommand, Stroke, StrokeKind, Ui, text::LayoutJob,
-    vec2,
+    RectAlign, Response, RichText, Sense, SetOpenCommand, Stroke, StrokeKind, Ui, Vec2, vec2,
 };
 use nice_plug::params::BoolParam;
 
 use super::{
     controls::{Quantity, knob, slider, typed_value, wheel},
     edit::Setter,
-    fade, theme,
+    fade,
+    icons::Icon,
+    skin::{colors, framed},
 };
 use crate::{params::EqParams, shared::Shared};
 
@@ -71,8 +72,8 @@ impl OutputMenu {
             se: 0,
         };
         let frame = Frame::new()
-            .fill(theme::PANEL)
-            .stroke(Stroke::new(1.0, theme::GRID_CENTER))
+            .fill(colors().panel)
+            .stroke(Stroke::new(1.0, colors().border))
             .corner_radius(top)
             .inner_margin(MARGIN);
         let shown = Popup::from_response(&response)
@@ -146,26 +147,24 @@ fn draw(ui: &Ui, area: Rect, params: &EqParams, is_open: bool) {
             se: RADIUS,
         };
         let fill = ui.visuals().widgets.open.weak_bg_fill;
-        let border = Stroke::new(1.0, theme::GRID_CENTER);
+        let border = Stroke::new(1.0, colors().border);
         let mut painter = ui.painter().clone();
         painter.multiply_opacity(opacity);
         painter.rect(area, corners, fill, border, StrokeKind::Inside);
     }
 
     let font = FontId::proportional(12.5);
-    let mut name = LayoutJob::simple_singleline("Output".to_owned(), font.clone(), theme::DIM);
-    for (is_on, mark) in [
-        (params.invert_phase.value(), "Ø"),
-        (params.auto_gain.value(), "A"),
+    let mut place = area.left_center() + vec2(17.0, 0.0);
+    for (is_shown, icon, color) in [
+        (true, Icon::Output, colors().text_dim),
+        (params.invert_phase.value(), Icon::Invert, colors().accent),
+        (params.auto_gain.value(), Icon::AutoGain, colors().accent),
     ] {
-        if is_on {
-            let format = egui::TextFormat::simple(font.clone(), theme::CURVE);
-            name.append(mark, 5.0, format);
+        if is_shown {
+            icon.paint(ui.painter(), place, 16.0, color);
+            place.x += 20.0;
         }
     }
-    let name = ui.painter().layout_job(name);
-    let place = area.left_center() + vec2(8.0, -name.size().y / 2.0);
-    ui.painter().galley(place, name, theme::DIM);
 
     // Rounding can leave a zero with a minus sign.
     let gain = (params.output_gain.value() * 10.0).round() / 10.0 + 0.0;
@@ -174,7 +173,11 @@ fn draw(ui: &Ui, area: Rect, params: &EqParams, is_open: bool) {
         (8.0, format!("{gain:.1} dB"), gain == 0.0),
         (62.0, format!("{scale:.0}%"), scale == 100.0),
     ] {
-        let color = if is_usual { theme::TEXT } else { theme::CURVE };
+        let color = if is_usual {
+            colors().text
+        } else {
+            colors().accent
+        };
         let place = area.right_center() - vec2(right, 0.0);
         let painter = ui.painter();
         painter.text(place, Align2::RIGHT_CENTER, text, font.clone(), color);
@@ -187,7 +190,15 @@ fn menu(ui: &mut Ui, set: &mut Setter, params: &EqParams, shared: &Shared) {
     let size = vec2(width, 72.0);
     let gain = [&params.output_gain];
     let quantity = Quantity::Gain;
-    knob(ui, set, &gain, quantity, "Output gain", theme::CURVE, size);
+    knob(
+        ui,
+        set,
+        &gain,
+        quantity,
+        "Output gain",
+        colors().accent,
+        size,
+    );
 
     scale(ui, set, params, width);
 
@@ -195,7 +206,7 @@ fn menu(ui: &mut Ui, set: &mut Setter, params: &EqParams, shared: &Shared) {
         let gap = ui.spacing().item_spacing.x;
         let small = vec2((width - 2.0 * gap) / 3.0, 24.0);
         let large = vec2(width - small.x - gap, small.y);
-        let invert = switch(ui, set, &params.invert_phase, "Ø", small);
+        let invert = switch(ui, set, &params.invert_phase, Icon::Invert, "", small);
         invert.on_hover_text("Invert the phase");
         // While it is on, the button tells what it does now.
         let now = shared.auto_gain().filter(|_| params.auto_gain.value());
@@ -203,7 +214,7 @@ fn menu(ui: &mut Ui, set: &mut Setter, params: &EqParams, shared: &Shared) {
             Some(gain) => format!("Auto {gain:+.1} dB"),
             None => "Auto gain".to_owned(),
         };
-        let auto = switch(ui, set, &params.auto_gain, &name, large);
+        let auto = switch(ui, set, &params.auto_gain, Icon::AutoGain, &name, large);
         auto.on_hover_text(
             "Keeps the EQ as loud as the original sound, whatever the bands do. The output gain \
              comes on top. For a finished mix, turn this off and add the number to the output \
@@ -224,7 +235,7 @@ fn scale(ui: &mut Ui, set: &mut Setter, params: &EqParams, width: f32) {
         Align2::LEFT_CENTER,
         "Scale",
         FontId::proportional(11.0),
-        theme::DIM,
+        colors().text_dim,
     );
     let value = Align2([Align::Max, Align::Center]).align_size_within_rect(vec2(48.0, 17.0), text);
     typed_value(ui, set, &[&params.scale], Quantity::Percent, value);
@@ -237,17 +248,20 @@ fn switch(
     ui: &mut Ui,
     set: &mut Setter,
     param: &BoolParam,
+    icon: Icon,
     name: &str,
-    size: egui::Vec2,
+    size: Vec2,
 ) -> Response {
     let is_on = param.value();
-    let (color, fill) = if is_on {
-        (theme::CURVE, ui.visuals().selection.bg_fill)
+    let color = if is_on {
+        colors().accent
     } else {
-        (theme::TEXT, ui.visuals().widgets.inactive.weak_bg_fill)
+        colors().text
     };
-    let text = RichText::new(name).size(12.5).color(color);
-    let response = ui.add_sized(size, Button::new(text).fill(fill));
+    let atoms = icon.with(ui.ctx(), RichText::new(name).size(12.5), color);
+    let response = framed(ui, is_on, |ui| {
+        ui.add_sized(size, Button::new(atoms).selected(is_on))
+    });
     if response.clicked() {
         set.set(param, !is_on);
     }

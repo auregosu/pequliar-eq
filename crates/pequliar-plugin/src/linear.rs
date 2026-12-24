@@ -13,19 +13,23 @@ use crate::{auto_gain::Wanted, params::BAND_COUNT, shared::lock};
 /// ones than this, the gain would lag behind the sound.
 pub const LONGEST_WITH_DYNAMICS: usize = 16_384;
 
-/// One sample on its way through the engine.
+/// Everything that has to be delayed for one sample.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Moment {
+struct Moment {
     /// The sound before the EQ.
-    pub input: [f64; 2],
-    /// What the bands made of it.
-    pub wet: [f64; 2],
-    /// The output gain, as a multiplier.
+    input: [f64; 2],
+    mix: Mix,
+    /// `None` before the first sound.
+    auto_gain: Option<Wanted>,
+}
+
+/// How to put the sound before and after the bands together for one sample.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Mix {
+    /// What to multiply the sound after the bands with.
     pub gain: f64,
     /// How much of the EQ to hear, from 0 (bypassed) to 1.
     pub amount: f64,
-    /// `None` before the first sound.
-    pub auto_gain: Option<Wanted>,
 }
 
 /// Runs the bands with linear phase, and delays everything else just as long.
@@ -80,9 +84,15 @@ impl Linear {
         self.past.fill(Moment::default());
     }
 
+    /// The auto gain that belongs to what can be heard now. `None` before the first
+    /// sound.
+    pub fn heard_auto_gain(&self) -> Option<Wanted> {
+        self.heard().auto_gain
+    }
+
     /// The moment with the settings that can be heard now. The knobs react faster
     /// than the sound if it is delayed very long.
-    pub fn heard(&self) -> Moment {
+    fn heard(&self) -> Moment {
         self.ago(self.bands.reaction_time())
     }
 
@@ -91,18 +101,26 @@ impl Linear {
         self.past[position % self.past.len()]
     }
 
-    /// Runs the bands on the input of `now`. Returns the moment that is ready to
-    /// be heard.
-    #[inline]
-    pub fn process(&mut self, now: Moment) -> Moment {
-        self.past[self.position] = now;
-        let moment = Moment {
-            input: self.ago(self.bands.latency()).input,
-            wet: self.bands.process(now.input),
-            ..self.heard()
-        };
-        self.position = (self.position + 1) % self.past.len();
-        moment
+    /// Runs the bands on `input`, which goes to `wet`. Replaces `input` and `mixes`
+    /// with the earlier ones that belong to that.
+    pub fn process(
+        &mut self,
+        input: &mut [[f64; 2]],
+        wet: &mut [[f64; 2]],
+        mixes: &mut [Mix],
+        auto_gain: Wanted,
+    ) {
+        for ((input, wet), mix) in input.iter_mut().zip(wet).zip(mixes) {
+            self.past[self.position] = Moment {
+                input: *input,
+                mix: *mix,
+                auto_gain: Some(auto_gain),
+            };
+            *wet = self.bands.process(*input);
+            *input = self.ago(self.bands.latency()).input;
+            *mix = self.heard().mix;
+            self.position = (self.position + 1) % self.past.len();
+        }
     }
 }
 
@@ -164,16 +182,17 @@ mod tests {
         let mut linear = Linear::new(4_096, 48_000.0);
         let latency = linear.latency();
         for n in 0..3 * latency {
-            let now = Moment {
-                input: [n as f64, -(n as f64)],
-                gain: n as f64,
-                ..Moment::default()
+            let (mut input, mut wet) = ([[n as f64, -(n as f64)]], [[0.0; 2]]);
+            let mix = |n: f64| Mix {
+                gain: n,
+                amount: -n,
             };
-            let heard = linear.process(now);
+            let mut mixes = [mix(n as f64)];
+            linear.process(&mut input, &mut wet, &mut mixes, Wanted::default());
             let expected = n.saturating_sub(latency) as f64;
-            assert_eq!(heard.input, [expected, -expected]);
-            assert_eq!(heard.gain, expected);
-            assert!((heard.wet[0] - expected).abs() < 1e-6);
+            assert_eq!(input, [[expected, -expected]]);
+            assert_eq!(mixes, [mix(expected)]);
+            assert!((wet[0][0] - expected).abs() < 1e-6);
         }
     }
 }

@@ -80,6 +80,7 @@ mod tests {
     #[test]
     fn a_closed_menu_fades_out() {
         let context = Context::default();
+        context.all_styles_mut(|style| style.animation_time = 0.2);
         let mut fades = Fades::default();
         // Draws one frame, and returns how opaque the menu is in it.
         let mut frame = |time: f64, is_open: bool| {

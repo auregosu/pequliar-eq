@@ -17,7 +17,10 @@ use nice_plug_egui::{
     baseview::HandlerError, create_egui_editor, resizable_window::ResizableWindow,
 };
 
+mod about;
+mod assets;
 mod band_panel;
+mod colors;
 mod controls;
 mod copies;
 mod detector;
@@ -36,6 +39,7 @@ mod output;
 mod scale;
 mod selection;
 mod settings;
+mod skin;
 mod source_menu;
 mod spectrum;
 mod state;
@@ -51,7 +55,7 @@ use crate::{
 use edit::Editing;
 use fade::Fades;
 use graph::{Graph, Live};
-use keyboard::{Keyboard, ctrl_held};
+use keyboard::{Keyboard, command_held};
 use meter::Meter;
 use output::OutputMenu;
 use scale::Scale;
@@ -74,12 +78,15 @@ const FOOTER_HEIGHT: f32 = 38.0;
 
 pub type EqEditor = EguiEditor<App>;
 
-/// `ask_for_routing` makes the main thread update [`Shared::routing`].
-pub fn create(
-    params: Arc<EqParams>,
-    shared: Arc<Shared>,
-    ask_for_routing: Box<dyn Fn() + Send>,
-) -> Option<EqEditor> {
+/// What the window can only ask others to do. They answer a moment later.
+pub struct Errands {
+    /// Makes the main thread update [`Shared::routing`].
+    pub ask_for_routing: Box<dyn Fn() + Send>,
+    /// Calls [`crate::updates::look`] on a thread that has time.
+    pub look_for_update: Box<dyn Fn() + Send>,
+}
+
+pub fn create(params: Arc<EqParams>, shared: Arc<Shared>, errands: Errands) -> Option<EqEditor> {
     let [width, height] = DEFAULT_SIZE;
     let [min_width, min_height] = MIN_SIZE;
     create_egui_editor(
@@ -91,14 +98,14 @@ pub fn create(
                 ResizeHint::RESIZABLE
                     .with_min_logical_size(LogicalSize::new(min_width, min_height)),
             ),
-        App::new(params, shared, ask_for_routing),
+        App::new(params, shared, errands),
     )
 }
 
 pub struct App {
     params: Arc<EqParams>,
     shared: Arc<Shared>,
-    ask_for_routing: Box<dyn Fn() + Send>,
+    errands: Errands,
     editing: Editing,
     /// Only there while the window is open.
     host: Option<GuiContext>,
@@ -124,16 +131,12 @@ pub struct App {
 }
 
 impl App {
-    fn new(
-        params: Arc<EqParams>,
-        shared: Arc<Shared>,
-        ask_for_routing: Box<dyn Fn() + Send>,
-    ) -> Self {
+    fn new(params: Arc<EqParams>, shared: Arc<Shared>, errands: Errands) -> Self {
         Self {
             editing: Editing::new(&params),
             params,
             shared,
-            ask_for_routing,
+            errands,
             host: None,
             keyboard: Keyboard::default(),
             restore_size: false,
@@ -153,7 +156,7 @@ impl App {
     fn shortcuts(&mut self, ui: &Ui, host: &GuiContext) {
         let (delete, copy, paste, undo, redo) = ui.input(|input| {
             // Holding a key down repeats it, which shouldn't paste many times.
-            let pressed_with_ctrl = |wanted: Key| {
+            let pressed_with_command = |wanted: Key| {
                 input.events.iter().find_map(|event| match event {
                     Event::Key {
                         key,
@@ -161,18 +164,23 @@ impl App {
                         repeat: false,
                         modifiers,
                         ..
-                    } if *key == wanted && modifiers.ctrl => Some(*modifiers),
+                    } if *key == wanted && modifiers.command => Some(*modifiers),
                     _ => None,
                 })
             };
             // A drag that is still going on would change everything again.
-            let undo = pressed_with_ctrl(Key::Z).filter(|_| !input.pointer.any_down());
+            let can_undo = !input.pointer.any_down();
+            let undo = pressed_with_command(Key::Z).filter(|_| can_undo);
+            // On Windows, egui-baseview 0.9 doesn't recognize letters with Shift.
+            let redo = pressed_with_command(Key::Y).filter(|_| can_undo);
             (
-                input.key_pressed(Key::Delete),
-                pressed_with_ctrl(Key::C).is_some(),
-                pressed_with_ctrl(Key::V).is_some(),
+                // The delete key of a Mac is what others call backspace.
+                input.key_pressed(Key::Delete)
+                    || cfg!(target_os = "macos") && input.key_pressed(Key::Backspace),
+                pressed_with_command(Key::C).is_some(),
+                pressed_with_command(Key::V).is_some(),
                 undo.is_some_and(|modifiers| !modifiers.shift),
-                undo.is_some_and(|modifiers| modifiers.shift),
+                redo.is_some() || undo.is_some_and(|modifiers| modifiers.shift),
             )
         });
         if delete {
@@ -230,6 +238,7 @@ impl App {
             spectra: &self.spectra,
             shown,
             meter_tab: tab_area,
+            shows_phase: state.show_phase,
             shifts: std::array::from_fn(|band| self.shared.activity[band].shift()),
         };
         let set = &mut self.editing.setter(host);
@@ -245,7 +254,10 @@ impl App {
             let mode = &mut state.meter;
             self.meter.show(ui, meter_area, mode, &levels, &self.shared);
         }
-        ui.painter().rect_filled(footer_area, 0.0, theme::PANEL);
+        if !skin::footer(ui.painter(), footer_area) {
+            let color = skin::colors().panel;
+            ui.painter().rect_filled(footer_area, 0.0, color);
+        }
         meter::tab(ui, tab_area, &mut state.show_meter);
 
         let free = graph_area.with_min_y(scale.top);
@@ -297,14 +309,16 @@ impl NiceEguiApp for App {
         host: GuiContext,
         _frame: &mut Frame,
     ) -> Result<(), HandlerError> {
-        theme::apply(&egui_ctx);
+        theme::prepare(&egui_ctx);
+        skin::restore();
+        skin::apply(&egui_ctx);
         self.host = Some(host);
         self.keyboard = Keyboard::connect();
         self.restore_size = true;
         // The project may have been loaded or automated since last time.
         self.editing.forget_history();
         // To see if a band reacts to a channel that is gone.
-        (self.ask_for_routing)();
+        (self.errands.ask_for_routing)();
         Ok(())
     }
 
@@ -312,9 +326,14 @@ impl NiceEguiApp for App {
         let Some(host) = self.host.clone() else {
             return;
         };
+        if skin::apply(ui.ctx()) {
+            ui.reset_style();
+        }
         self.keyboard.update(ui);
+        self.shared.window.beat();
         let params = self.params.clone();
         let mut state = lock(&params.ui);
+        self.shared.measure_always(state.needs_whole_track());
 
         if std::mem::take(&mut self.restore_size) {
             if state.size == OLD_DEFAULT_SIZE {
@@ -337,10 +356,13 @@ impl NiceEguiApp for App {
             let mut keys = Vec::new();
             if !self.graph.selected.is_empty() {
                 keys.push(NamedKey::Delete.into());
+                if cfg!(target_os = "macos") {
+                    keys.push(NamedKey::Backspace.into());
+                }
             }
-            if ctrl_held(ui) {
-                // With Shift, the last one is a capital letter.
-                let letters = ["c", "v", "z", "Z"];
+            if command_held(ui) {
+                // With Shift, the last one can be a capital letter.
+                let letters = ["c", "v", "y", "z", "Z"];
                 keys.extend(letters.map(|key| keyboard_types::Key::Character(key.into())));
             }
             KeyCapture::CaptureKeys(keys)

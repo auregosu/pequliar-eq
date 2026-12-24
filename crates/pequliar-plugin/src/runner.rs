@@ -47,9 +47,8 @@ impl Runner {
         self.band.is_idle()
     }
 
-    #[inline]
-    pub fn process(&mut self, frame: [f64; 2]) -> [f64; 2] {
-        self.band.process(frame)
+    pub fn process(&mut self, frames: &mut [[f64; 2]]) {
+        self.band.process(frames);
     }
 
     /// Forgets all past audio and finishes any fade.

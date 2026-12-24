@@ -14,7 +14,7 @@ fn play(meter: &mut Meter, sample_rate: f64, parts: &[(f64, f64)]) -> Readings {
         let peak = 10f64.powf(level / 20.0);
         for _ in 0..(seconds * sample_rate) as usize {
             let sample = peak * (TAU * 1_000.0 * f64::from(n) / sample_rate).sin();
-            meter.process([sample; 2], true);
+            meter.process(&[[sample; 2]], true);
             n += 1;
         }
     }
@@ -75,7 +75,7 @@ fn integrated_loudness_can_skip_and_restart() {
     play(&mut meter, 48_000.0, &[(-30.0, 3.0)]);
     for n in 0..48_000 {
         let sample = 0.9 * (TAU * 1_000.0 * f64::from(n) / 48_000.0).sin();
-        meter.process([sample; 2], false);
+        meter.process(&[[sample; 2]], false);
     }
     assert_close(meter.readings().integrated, -30.0, 0.1);
 
@@ -96,7 +96,7 @@ fn rms_measures_each_channel() {
     let mut meter = Meter::new(48_000.0);
     for n in 0..48_000 {
         let sample = (TAU * 1_000.0 * f64::from(n) / 48_000.0).sin();
-        meter.process([sample, sample / 10.0], true);
+        meter.process(&[[sample, sample / 10.0]], true);
     }
     // The power of a sine is half of its squared peak.
     let [left, right] = meter.readings().rms;
@@ -122,8 +122,20 @@ fn the_vu_needle_moves_as_the_standard_asks() {
 #[test]
 fn silence_reads_as_silence() {
     let mut meter = Meter::new(48_000.0);
-    for _ in 0..48_000 * 5 {
-        meter.process([0.0; 2], true);
-    }
+    meter.process(&[[0.0; 2]; 48_000], true);
     assert_eq!(*meter.readings(), Readings::default());
+}
+
+#[test]
+fn a_reset_forgets_everything() {
+    let mut meter = Meter::new(48_000.0);
+    play(&mut meter, 48_000.0, &[(-20.0, 5.0)]);
+    meter.reset();
+    assert_eq!(*meter.readings(), Readings::default());
+    let mut new = Meter::new(48_000.0);
+    let parts = [(-30.0, 1.0)];
+    assert_eq!(
+        play(&mut meter, 48_000.0, &parts),
+        play(&mut new, 48_000.0, &parts)
+    );
 }

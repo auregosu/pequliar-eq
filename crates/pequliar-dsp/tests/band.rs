@@ -33,14 +33,12 @@ fn peaks(placement: Placement, input: impl Fn(usize) -> [f64; 2]) -> [f64; 2] {
         placement,
         false,
     );
-    let mut peaks = [0f64; 2];
-    for n in 0..9_600 {
-        let output = band.process(input(n));
-        if n > 4_800 {
-            peaks = [0, 1].map(|c| peaks[c].max(output[c].abs()));
-        }
-    }
-    peaks
+    let mut sound: Vec<_> = (0..9_600).map(input).collect();
+    band.process(&mut sound);
+    [0, 1].map(|channel| {
+        let settled = sound[4_800..].iter();
+        settled.fold(0.0, |peak: f64, frame| peak.max(frame[channel].abs()))
+    })
 }
 
 #[track_caller]
@@ -85,20 +83,23 @@ fn switching_filters_does_not_click() {
     // A click is a sudden jump between two neighbouring samples.
     let mut biggest_jump = [0f64; 2];
     let mut last = 0.0;
-    for n in 0..9_600 {
-        match n {
-            4_800 => band.set_filter(
+    let mut sound: Vec<_> = (0..9_600).map(|n| [sine(n); 2]).collect();
+    for (part, frames) in sound.chunks_mut(2_400).enumerate() {
+        match part {
+            2 => band.set_filter(
                 filter(Shape::HighCut, 0.0).design(SAMPLE_RATE),
                 Placement::Stereo,
                 false,
             ),
-            7_200 => band.set_filter(Default::default(), Placement::Stereo, false),
+            3 => band.set_filter(Default::default(), Placement::Stereo, false),
             _ => {}
         }
-        let output = band.process([sine(n); 2])[0];
-        let phase = usize::from(n >= 4_800);
-        biggest_jump[phase] = biggest_jump[phase].max((output - last).abs());
-        last = output;
+        band.process(frames);
+        for [output, _] in frames {
+            let phase = usize::from(part >= 2);
+            biggest_jump[phase] = biggest_jump[phase].max((*output - last).abs());
+            last = *output;
+        }
     }
     assert!(
         biggest_jump[1] <= biggest_jump[0],
@@ -117,9 +118,13 @@ fn silence_becomes_exactly_silent() {
         Placement::Stereo,
         false,
     );
-    band.process([1.0, 1.0]);
-    let last = (0..48_000).map(|_| band.process([0.0, 0.0])).last();
-    assert_eq!(last, Some([0.0, 0.0]));
+    band.process(&mut [[1.0; 2]]);
+    let mut frames = [[0.0; 2]; 100];
+    for _ in 0..480 {
+        frames.fill([0.0; 2]);
+        band.process(&mut frames);
+    }
+    assert_eq!(frames, [[0.0; 2]; 100]);
 }
 
 /// The scale changes the poles and zeros of filters without a gain.
@@ -144,23 +149,47 @@ fn moving_the_scale_does_not_click() {
             band.set_sample_rate(SAMPLE_RATE);
             let mut last = filter(0.0);
             band.set_filter(last.design(SAMPLE_RATE), Placement::Stereo, false);
-            let output: Vec<f64> = (0..14_400)
-                .map(|n| {
-                    if n % 16 == 0 {
-                        // Rests at 0, 100 and 200 percent for a moment.
-                        let step = (n as f64 / 2_400.0).min(5.0);
-                        let next = filter((step / 2.0).floor() + (step % 2.0 - 1.0).max(0.0));
-                        let is_like = next.is_like(&last);
-                        band.set_filter(next.design(SAMPLE_RATE), Placement::Stereo, is_like);
-                        last = next;
-                    }
-                    band.process([(TAU * 300.0 * n as f64 / SAMPLE_RATE).sin(); 2])[0]
-                })
-                .collect();
+            let sine = |n| (TAU * 300.0 * n as f64 / SAMPLE_RATE).sin();
+            let mut output: Vec<_> = (0..14_400).map(|n| [sine(n); 2]).collect();
+            for (number, frames) in output.chunks_mut(16).enumerate() {
+                // Rests at 0, 100 and 200 percent for a moment.
+                let step = (number as f64 / 150.0).min(5.0);
+                let next = filter((step / 2.0).floor() + (step % 2.0 - 1.0).max(0.0));
+                let is_like = next.is_like(&last);
+                band.set_filter(next.design(SAMPLE_RATE), Placement::Stereo, is_like);
+                last = next;
+                band.process(frames);
+            }
             // This is tiny for a smooth curve, even while its height changes.
-            let bend = |s: &[f64]| (s[3] - 3.0 * s[2] + 3.0 * s[1] - s[0]).abs();
+            let bend = |s: &[[f64; 2]]| (s[3][0] - 3.0 * s[2][0] + 3.0 * s[1][0] - s[0][0]).abs();
             let most = output.windows(4).map(bend).fold(0.0, f64::max);
             assert!(most < 0.003, "{shape:?} with a Q of {q}: {most}");
+        }
+    }
+}
+
+/// Bands work through the sound in pieces, which must not leave seams.
+#[test]
+fn the_size_of_the_pieces_does_not_matter() {
+    use Placement::*;
+    for placement in [Stereo, Left, Right, Mid, Side] {
+        let run = |size: usize| {
+            let mut band = Band::default();
+            band.set_sample_rate(SAMPLE_RATE);
+            band.set_filter(
+                filter(Shape::LowCut, 0.0).design(SAMPLE_RATE),
+                placement,
+                false,
+            );
+            let mut sound: Vec<_> = (0..2_000).map(|n| [sine(n), 0.5 - sine(3 * n)]).collect();
+            sound
+                .chunks_mut(size)
+                .for_each(|frames| band.process(frames));
+            sound
+        };
+        let whole = run(2_000);
+        for size in [1, 16, 100] {
+            assert_eq!(run(size), whole, "{placement:?} in pieces of {size}");
         }
     }
 }

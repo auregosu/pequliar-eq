@@ -3,26 +3,33 @@
 
 //! Runs the bands on the audio, following the parameters.
 
-use pequliar_dsp::{Meter, MovedBand, Placement, db_to_gain};
+use pequliar_dsp::{Meter, MovedBand, Placement};
 
 use crate::{
     auto_gain::{AllDynamics, Leveler, Wanted},
+    choices::Sound,
     follower::Follower,
-    linear::{Linear, Moment},
+    linear::{Linear, Mix},
     listen::Listener,
-    params::{AUXILIARY_COUNT, BAND_COUNT, EqParams},
-    ramp::Ramp,
+    params::{AUXILIARY_COUNT, BAND_COUNT, EqParams, advance},
+    ramp::{Gain, Ramp},
     runner::Runner,
-    shared::{Listen, ListenSource, Shared},
+    shared::{Listen, ListenSource, Shared, Tap},
 };
 
-/// How often moving parameters are looked at, in samples. Working out a filter
-/// takes far longer than running it, and steps this short can't be heard.
-pub const BLOCK_SIZE: usize = 16;
+/// How often to look at the parameters while they rest, in samples.
+const LONG_STEP: usize = 64;
+/// The same while something moves. Working out a filter takes far longer than running
+/// it, and the filters glide from one step to the next.
+const SHORT_STEP: usize = 16;
 
-/// A block from every auxiliary input.
-pub type Auxiliary = [[[f64; 2]; BLOCK_SIZE]; AUXILIARY_COUNT];
-pub const SILENCE: Auxiliary = [[[0.0; 2]; BLOCK_SIZE]; AUXILIARY_COUNT];
+/// Some samples from every auxiliary input.
+type Auxiliary = [[[f64; 2]; LONG_STEP]; AUXILIARY_COUNT];
+const SILENCE: Auxiliary = [[[0.0; 2]; LONG_STEP]; AUXILIARY_COUNT];
+
+/// A sample louder than this isn't sound, but a mistake of another plugin. It is about
+/// 180 dB above full scale.
+const LOUDEST: f32 = 1e9;
 
 /// How long bypassing or inverting the phase takes, in seconds.
 const RAMP_TIME: f64 = 0.01;
@@ -37,6 +44,7 @@ pub struct Engine {
     /// Runs the bands instead of `runners` if the user wants linear phase.
     linear: Option<Box<Linear>>,
     switch: Switch,
+    output_gain: Gain,
     /// 1 when the EQ is on, 0 when it is bypassed.
     wet: Ramp,
     /// 1 normally, -1 when the phase is inverted.
@@ -44,6 +52,8 @@ pub struct Engine {
     leveler: Leveler,
     listener: Listener,
     meter: Meter,
+    /// Whether the meter knows what was played just before.
+    is_measuring: bool,
 }
 
 /// A change between `runners` and `linear`. They have different delays, so a
@@ -72,11 +82,13 @@ impl Default for Engine {
                 volume: Ramp::at(1.0),
                 silence: 0,
             },
+            output_gain: Gain::at(0.0),
             wet: Ramp::at(1.0),
             polarity: Ramp::at(1.0),
             leveler: Leveler::new(48_000.0),
             listener: Listener::default(),
             meter: Meter::new(48_000.0),
+            is_measuring: false,
         }
     }
 }
@@ -97,6 +109,7 @@ impl Engine {
 
     /// Forgets old audio and jumps straight to the current parameters.
     pub fn reset(&mut self, params: &EqParams, shared: &Shared) {
+        params.finish_moving();
         self.followers.iter_mut().for_each(Follower::reset);
         self.follow(params, shared, &[], &SILENCE);
         self.finish_switch();
@@ -105,6 +118,7 @@ impl Engine {
         self.leveler.finish();
         self.switch.volume = Ramp::at(1.0);
         self.switch.silence = 0;
+        self.output_gain = Gain::at(params.output_gain.value().into());
         self.wet.finish();
         self.polarity.finish();
         self.listener.set_sample_rate(self.sample_rate);
@@ -150,94 +164,148 @@ impl Engine {
         self.switch.old = Some(old);
     }
 
-    /// Processes at most [`BLOCK_SIZE`] samples. Dynamic bands can react to the
-    /// `auxiliary` sounds.
+    /// Processes the buffer of the DAW: the channels of the track, and those of
+    /// each auxiliary input, which dynamic bands can react to.
     pub fn process(
+        &mut self,
+        params: &EqParams,
+        shared: &Shared,
+        channels: &mut [&mut [f32]],
+        auxiliary: [&[&mut [f32]]; AUXILIARY_COUNT],
+    ) {
+        let samples = channels.first().map_or(0, |channel| channel.len());
+        let mut frames = [[0.0; 2]; LONG_STEP];
+        let mut auxiliary_frames = SILENCE;
+        let mut start = 0;
+        while start < samples {
+            let is_moving =
+                params.is_moving() || shared.listen.is_set() || !self.listener.is_idle();
+            let step = if is_moving { SHORT_STEP } else { LONG_STEP };
+            let frames = &mut frames[..step.min(samples - start)];
+            read(channels, start, frames);
+            // While everything rests, no band follows the sound.
+            if is_moving || shared.shown_auxiliary().is_some() {
+                for (input, auxiliary) in auxiliary.iter().zip(&mut auxiliary_frames) {
+                    read(input, start, &mut auxiliary[..frames.len()]);
+                }
+            }
+            self.process_step(params, shared, frames, &auxiliary_frames);
+            write(frames, channels, start);
+            start += frames.len();
+        }
+    }
+
+    /// Processes at most [`LONG_STEP`] samples. The parameters stay the same for so
+    /// long, or move evenly to their next value.
+    fn process_step(
         &mut self,
         params: &EqParams,
         shared: &Shared,
         frames: &mut [[f64; 2]],
         auxiliary: &Auxiliary,
     ) {
-        let samples = frames.len() as u32;
+        let count = frames.len();
         self.follow(params, shared, frames, auxiliary);
-        for (follower, activity) in self.followers.iter().zip(&shared.activity) {
-            follower.show(activity);
-        }
-        self.advance_switch();
-        let listen = shared.listen.get(samples);
-        self.follow_listener(params, listen, samples);
-        let detector = match listen.map(|listen| listen.source) {
-            Some(ListenSource::Detector(index)) => Some(&params.bands[index]),
-            _ => None,
-        };
+        self.advance_switch(count);
+        let listen = shared.listen.get(count as u32);
+        self.follow_listener(params, listen, count as u32);
 
-        if shared.take_restart_integrated() {
-            self.meter.restart_integrated();
-        }
-
-        let shown = shared.shown_auxiliary();
-        let auto_gain = wanted_auto_gain(params, shared);
-        for (n, frame) in frames.iter_mut().enumerate() {
-            let now = Moment {
-                input: *frame,
-                wet: *frame,
-                gain: db_to_gain(params.output_gain.smoothed.next().into()) * self.polarity.next(),
-                amount: self.wet.next(),
-                auto_gain: Some(auto_gain),
-            };
-            let Moment {
-                input,
-                wet,
-                gain,
-                amount,
-                ..
-            } = self.run_bands(now);
-            self.leveler.measure(input, wet);
-            let gain = gain * self.leveler.next();
-            shared.input.push(input.map(|sample| sample as f32));
-            if let Some(sound) = shown {
-                let sound = sound.pick(input, at(auxiliary, n));
-                shared.auxiliary.push(sound.map(|sample| sample as f32));
+        // From here on, `frames` is what the bands make of `input`.
+        let mut input = [[0.0; 2]; LONG_STEP];
+        let input = &mut input[..count];
+        input.copy_from_slice(frames);
+        let mut mixes = self.mixes(count);
+        let mixes = &mut mixes[..count];
+        match &mut self.linear {
+            Some(linear) => linear.process(input, frames, mixes, wanted_auto_gain(params, shared)),
+            None => {
+                let runners = self.runners.iter_mut().filter(|runner| !runner.is_idle());
+                runners.for_each(|runner| runner.process(frames));
             }
-
-            let volume = self.switch.volume();
-            for ((output, dry), wet) in frame.iter_mut().zip(input).zip(wet) {
-                *output = (dry + (wet * gain - dry) * amount) * volume;
-            }
-            let is_listening = !self.listener.is_idle();
-            if is_listening {
-                let source = match detector {
-                    Some(band) => {
-                        let sound = band.dynamics.sound.value();
-                        let sound = sound.pick(input, at(auxiliary, n));
-                        only(band.detected_placement(), sound)
-                    }
-                    None => input,
-                };
-                self.listener.process(source, frame);
-            }
-            // Listening to a part of the sound shouldn't count as the mix.
-            self.meter.process(*frame, !is_listening);
-
-            let output = frame.map(|sample| sample as f32);
-            shared.output.push(output);
-            shared.add_peak(output);
         }
-        shared.set_readings(self.meter.readings());
-        shared.set_auto_gain(self.leveler.shown());
+        self.leveler.measure(input, frames);
+        self.mix(input, frames, mixes);
+
+        let is_listening = !self.listener.is_idle();
+        if is_listening {
+            let mut sound = detected(params, listen, input, auxiliary);
+            self.listener.process(&mut sound[..count], frames);
+        }
+        let auxiliary = shared
+            .shown_auxiliary()
+            .map(|sound| picked(sound, input, auxiliary));
+        let auxiliary = auxiliary.as_ref().map(|frames| &frames[..count]);
+        self.show(shared, input, frames, auxiliary, !is_listening);
     }
 
-    #[inline]
-    fn run_bands(&mut self, now: Moment) -> Moment {
-        if let Some(linear) = &mut self.linear {
-            return linear.process(now);
+    /// What the output gain, the phase button and the bypass want for each of the next
+    /// samples.
+    fn mixes(&mut self, count: usize) -> [Mix; LONG_STEP] {
+        let mut gains = [1.0; LONG_STEP];
+        self.output_gain.apply(&mut gains[..count]);
+        self.polarity.apply(&mut gains[..count]);
+        let mut amounts = [1.0; LONG_STEP];
+        self.wet.apply(&mut amounts[..count]);
+        std::array::from_fn(|n| Mix {
+            gain: gains[n],
+            amount: amounts[n],
+        })
+    }
+
+    /// Puts the sound before and after the bands together. The result goes to `wet`.
+    fn mix(&mut self, dry: &[[f64; 2]], wet: &mut [[f64; 2]], mixes: &[Mix]) {
+        let mut gains = [1.0; LONG_STEP];
+        self.leveler.apply(&mut gains[..wet.len()]);
+        let mut volumes = [1.0; LONG_STEP];
+        self.switch.volume.apply(&mut volumes[..wet.len()]);
+        let amounts = mixes.iter().zip(gains).zip(volumes);
+        for ((wet, dry), ((mix, gain), volume)) in wet.iter_mut().zip(dry).zip(amounts) {
+            let gain = mix.gain * gain;
+            for (wet, dry) in wet.iter_mut().zip(dry) {
+                *wet = (dry + (*wet * gain - dry) * mix.amount) * volume;
+            }
         }
-        let mut wet = now.input;
-        for runner in self.runners.iter_mut().filter(|runner| !runner.is_idle()) {
-            wet = runner.process(wet);
+    }
+
+    /// Passes everything on that the window shows, if it is open. `counts` says whether
+    /// the output belongs to the mix.
+    fn show(
+        &mut self,
+        shared: &Shared,
+        input: &[[f64; 2]],
+        output: &[[f64; 2]],
+        auxiliary: Option<&[[f64; 2]]>,
+        counts: bool,
+    ) {
+        let is_open = shared.window.is_alive(output.len() as u32);
+        let pass_on = |tap: &Tap, sound: Option<&[[f64; 2]]>| match sound {
+            Some(sound) => tap.push(sound),
+            None => tap.interrupt(),
+        };
+        let needs_input = is_open || self.leveler.is_listening();
+        pass_on(&shared.input, needs_input.then_some(input));
+        pass_on(&shared.output, is_open.then_some(output));
+        pass_on(&shared.auxiliary, auxiliary.filter(|_| is_open));
+        shared.add_peaks(peaks(output));
+
+        let was_measuring = self.is_measuring;
+        self.is_measuring = is_open || shared.measures_always();
+        if self.is_measuring {
+            if !was_measuring {
+                self.meter.reset();
+            }
+            if shared.take_restart_integrated() {
+                self.meter.restart_integrated();
+            }
+            self.meter.process(output, counts);
         }
-        Moment { wet, ..now }
+        if is_open {
+            shared.set_readings(self.meter.readings());
+            shared.set_auto_gain(self.leveler.shown());
+            for (follower, activity) in self.followers.iter().zip(&shared.activity) {
+                follower.show(activity);
+            }
+        }
     }
 
     /// Brings everything up to date with the parameters and with the sound that
@@ -250,27 +318,36 @@ impl Engine {
         auxiliary: &Auxiliary,
     ) {
         let samples = frames.len() as u32;
-        let mut heard = [[0.0; 2]; BLOCK_SIZE];
-        let heard = &mut heard[..frames.len()];
         let allows_dynamics = params.allows_dynamics();
         let scale = params.advance_scale(samples);
         let mut all_dynamics: AllDynamics = [None; BAND_COUNT];
-        for (index, params) in params.bands.iter().enumerate() {
-            // Advance unused bands too, so they are ready when switched on.
+        let bands = params.bands.iter().zip(&mut self.bands);
+        for (index, (params, band)) in bands.enumerate() {
+            let follower = &mut self.followers[index];
+            if !params.is_active() {
+                *band = None;
+                follower.follow(None, frames);
+                continue;
+            }
+            if band.is_none() {
+                // Nobody has heard where the band was before.
+                params.finish_moving();
+            }
             let mut filter = params.advance(samples);
             // This also scales what the dynamics do.
             filter.scale = scale;
             let dynamics = params
                 .advance_dynamics(&filter, samples)
-                .filter(|_| params.is_active() && allows_dynamics);
-            if dynamics.is_some() {
-                let sound = params.dynamics.sound.value();
-                for (n, (heard, frame)) in heard.iter_mut().zip(frames).enumerate() {
-                    *heard = sound.pick(*frame, at(auxiliary, n));
+                .filter(|_| allows_dynamics);
+            let shift_db = match &dynamics {
+                Some(_) => {
+                    let sound = params.dynamics.sound.value();
+                    let sound = picked(sound, frames, auxiliary);
+                    follower.follow(dynamics.as_ref(), &sound[..frames.len()])
                 }
-            }
-            let shift_db = self.followers[index].follow(dynamics.as_ref(), heard);
-            self.bands[index] = params.is_active().then(|| MovedBand {
+                None => follower.follow(None, frames),
+            };
+            *band = Some(MovedBand {
                 settings: (filter, params.placement.value().into()),
                 shift_db,
             });
@@ -279,6 +356,8 @@ impl Engine {
         self.apply_bands();
         self.level(params, shared, &all_dynamics, frames.len());
 
+        let output_gain = advance(&params.output_gain, samples);
+        self.output_gain.glide(output_gain.into(), frames.len());
         let step = self.ramp_step();
         self.wet.set_target(f64::from(!params.bypass.value()), step);
         let polarity = if params.invert_phase.value() {
@@ -330,7 +409,7 @@ impl Engine {
             // The bands need a while until they can be heard, and the gain has to
             // change together with them.
             Some(linear) => {
-                let heard = linear.heard().auto_gain.unwrap_or(wanted);
+                let heard = linear.heard_auto_gain().unwrap_or(wanted);
                 let dynamics = (heard.is_b == wanted.is_b).then_some(dynamics);
                 leveler.follow(heard, linear.heard_bands(), dynamics, input, samples);
             }
@@ -342,7 +421,8 @@ impl Engine {
     }
 
     /// Fades the sound out, changes to the new way, and fades back in.
-    fn advance_switch(&mut self) {
+    fn advance_switch(&mut self, samples: usize) {
+        self.switch.silence = self.switch.silence.saturating_sub(samples);
         let is_silent = self.switch.volume.is_at(0.0);
         if self.is_switching() && is_silent {
             self.finish_switch();
@@ -372,16 +452,64 @@ impl Engine {
     }
 }
 
-impl Switch {
-    fn volume(&mut self) -> f64 {
-        self.silence = self.silence.saturating_sub(1);
-        self.volume.next()
+/// Fills `frames` with the samples from `start` on. A mono track counts as two
+/// equal channels.
+fn read(channels: &[&mut [f32]], start: usize, frames: &mut [[f64; 2]]) {
+    let range = start..start + frames.len();
+    let left = channels.first().and_then(|left| left.get(range.clone()));
+    let right = channels.last().and_then(|right| right.get(range));
+    let (Some(left), Some(right)) = (left, right) else {
+        frames.fill([0.0; 2]);
+        return;
+    };
+    // Not even infinity is smaller than itself, and NaN isn't smaller than anything.
+    // One of these would stay in the filters forever.
+    let clean = |sample: f32| if sample.abs() < LOUDEST { sample } else { 0.0 };
+    for ((frame, left), right) in frames.iter_mut().zip(left).zip(right) {
+        *frame = [clean(*left).into(), clean(*right).into()];
     }
 }
 
-/// What all auxiliary inputs play at one moment of the block.
-fn at(auxiliary: &Auxiliary, n: usize) -> [[f64; 2]; AUXILIARY_COUNT] {
-    std::array::from_fn(|input| auxiliary[input][n])
+/// The opposite of [`read`].
+fn write(frames: &[[f64; 2]], channels: &mut [&mut [f32]], start: usize) {
+    for (side, channel) in channels.iter_mut().enumerate().take(2) {
+        for (sample, frame) in channel[start..].iter_mut().zip(frames) {
+            *sample = frame[side] as f32;
+        }
+    }
+}
+
+/// The loudest sample of each channel.
+fn peaks(frames: &[[f64; 2]]) -> [f32; 2] {
+    let louder = |[left, right]: [f64; 2], frame: &[f64; 2]| {
+        [left.max(frame[0].abs()), right.max(frame[1].abs())]
+    };
+    frames.iter().fold([0.0; 2], louder).map(|peak| peak as f32)
+}
+
+/// What a dynamic band hears if it reacts to `sound`.
+fn picked(sound: Sound, input: &[[f64; 2]], auxiliary: &Auxiliary) -> [[f64; 2]; LONG_STEP] {
+    let mut picked = [[0.0; 2]; LONG_STEP];
+    for (n, (picked, frame)) in picked.iter_mut().zip(input).enumerate() {
+        *picked = sound.pick(*frame, auxiliary.each_ref().map(|input| input[n]));
+    }
+    picked
+}
+
+/// The sound that the user listens to a part of: the original one, or what a dynamic band
+/// reacts to.
+fn detected(
+    params: &EqParams,
+    listen: Option<Listen>,
+    input: &[[f64; 2]],
+    auxiliary: &Auxiliary,
+) -> [[f64; 2]; LONG_STEP] {
+    let Some(ListenSource::Detector(index)) = listen.map(|listen| listen.source) else {
+        return picked(Sound::Track, input, auxiliary);
+    };
+    let band = &params.bands[index];
+    let sound = picked(band.dynamics.sound.value(), input, auxiliary);
+    sound.map(|frame| only(band.detected_placement(), frame))
 }
 
 fn wanted_auto_gain(params: &EqParams, shared: &Shared) -> Wanted {
@@ -406,32 +534,16 @@ fn only(placement: Placement, [left, right]: [f64; 2]) -> [f64; 2] {
 mod tests {
     use std::f64::consts::TAU;
 
-    use nice_plug::params::{InternalParamMut, Params};
-
     use super::*;
     use crate::{
         choices::{DetectorRange, FilterLength, Phase, PlacementChoice, ShapeChoice, Sound},
         params::DynamicsParams,
+        testing::{SAMPLE_RATE, engine, set, unused},
     };
-
-    const SAMPLE_RATE: f64 = 48_000.0;
-
-    fn set<P: InternalParamMut>(param: &P, value: P::Plain) {
-        // SAFETY: Normally only nice-plug does this, on behalf of the DAW. In a
-        // test there is no DAW that could do it at the same time.
-        unsafe {
-            param._internal_set_plain_value(value);
-            param._internal_update_smoother(SAMPLE_RATE as f32, true);
-        }
-    }
 
     /// An EQ with one bell at 1 kHz.
     fn params() -> EqParams {
-        let params = EqParams::default();
-        for (_, param, _) in params.param_map() {
-            // SAFETY: As in `set`.
-            unsafe { param._internal_update_smoother(SAMPLE_RATE as f32, true) };
-        }
+        let params = unused();
         set(&params.bands[0].used, true);
         set(&params.bands[0].frequency, 1_000.0);
         params
@@ -444,15 +556,6 @@ mod tests {
         set(&dynamics.min_threshold, -30.0);
         set(&dynamics.max_threshold, -15.0);
         dynamics
-    }
-
-    fn engine(params: &EqParams) -> Engine {
-        let mut engine = Engine::default();
-        engine.set_sample_rate(SAMPLE_RATE);
-        let linear = params.linear_length();
-        engine.set_linear(linear.map(|length| Box::new(Linear::new(length, SAMPLE_RATE))));
-        engine.reset(params, &Shared::default());
-        engine
     }
 
     /// Runs the engine on what `input` gives for each sample: the sound of the
@@ -475,12 +578,14 @@ mod tests {
         input: impl Fn(usize) -> (f64, f64),
     ) -> Vec<f64> {
         let mut output = Vec::new();
-        for start in (0..samples).step_by(BLOCK_SIZE) {
-            let sound: [_; BLOCK_SIZE] = std::array::from_fn(|n| input(start + n));
+        for start in (0..samples).step_by(SHORT_STEP) {
+            let sound: [_; SHORT_STEP] = std::array::from_fn(|n| input(start + n));
             let mut frames = sound.map(|(sample, _)| [sample; 2]);
             let mut auxiliary = SILENCE;
-            auxiliary[0] = sound.map(|(_, sample)| [0.0, sample]);
-            engine.process(params, shared, &mut frames, &auxiliary);
+            for (frame, (_, sample)) in auxiliary[0].iter_mut().zip(sound) {
+                *frame = [0.0, sample];
+            }
+            engine.process_step(params, shared, &mut frames, &auxiliary);
             output.extend(frames.map(|[left, _]| left));
         }
         output

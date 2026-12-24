@@ -1,22 +1,28 @@
 // Copyright (C) 2026 Aureliusz Litwin
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The menu with the settings of the graph.
+//! The menu with the settings of the graph, and with the skin.
 
-use egui::{Align2, FontId, Popup, RectAlign, RichText, Sense, Ui, vec2};
+use egui::{
+    Align, Align2, FontId, Layout, Popup, PopupCloseBehavior, RectAlign, RichText, Sense, Ui, vec2,
+};
 
 use super::{
-    SAMPLE_RATES,
+    SAMPLE_RATES, assets,
+    icons::{Icon, icon_button},
+    skin::{self, colors},
     spectrum::WINDOW_SIZES,
     state::{AnalyzerSettings, ChosenRate},
-    theme,
 };
 
 /// The button for the menu. It is at the right end of the header, so the menu opens
 /// below it and to the left.
 pub fn settings(ui: &mut Ui, analyzer: &mut AnalyzerSettings, project_rate: f32) {
-    let button = ui.button("Settings");
-    let menu = Popup::menu(&button).align(RectAlign::BOTTOM_END);
+    let button = icon_button(ui, Icon::Settings, "Settings");
+    // It stays open, so that the user can try one choice after another.
+    let menu = Popup::menu(&button)
+        .align(RectAlign::BOTTOM_END)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside);
     menu.show(|ui| {
         ui.set_min_width(360.0);
         row(ui, "Level range", "dB", |ui| {
@@ -54,7 +60,35 @@ pub fn settings(ui: &mut Ui, analyzer: &mut AnalyzerSettings, project_rate: f32)
                 ui.selectable_value(&mut analyzer.tilt, tilt, tilt.to_string());
             }
         });
+        ui.add_space(8.0);
+        skins(ui);
     });
+}
+
+/// This is for all projects, while the settings above belong to one.
+fn skins(ui: &mut Ui) {
+    let current = skin::current();
+    row(ui, "Skin", "", |ui| {
+        for name in assets::skins() {
+            let choice = ui.selectable_label(name == current.name, shown_name(&name));
+            if choice.on_hover_text("For all projects").clicked() {
+                skin::choose(&name);
+            }
+        }
+    });
+    if let Some(problem) = &current.problem {
+        // The menu would stretch every line of a longer text to its full width.
+        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+            ui.label(RichText::new(problem).color(colors().warning));
+        });
+    }
+}
+
+/// The name of a folder, but starting with a capital letter.
+fn shown_name(folder: &str) -> String {
+    let mut letters = folder.chars();
+    let first = letters.next().map(char::to_uppercase);
+    first.into_iter().flatten().chain(letters).collect()
 }
 
 /// A name, the choices and their unit.
@@ -66,9 +100,9 @@ fn row(ui: &mut Ui, name: &str, unit: &str, choices: impl FnOnce(&mut Ui)) {
             Align2::LEFT_CENTER,
             name,
             FontId::proportional(12.0),
-            theme::DIM,
+            colors().text_dim,
         );
         choices(ui);
-        ui.label(RichText::new(unit).color(theme::DIM));
+        ui.label(RichText::new(unit).color(colors().text_dim));
     });
 }

@@ -9,6 +9,7 @@ A parametric equalizer plugin in the CLAP and VST3 formats, written in Rust.
 - A live spectrum of the sound before and after the EQ, of mid against side, of
   left against right, or of another track against this one
 - Auto gain, to compare the EQ with the original sound at the same loudness
+- The phase of the whole EQ on the graph
 - Scaling that makes all bands weaker or stronger at once, from 0% to 200%
 - An output meter for peak, VU, RMS and LUFS
 - Undo, redo and A/B comparison
@@ -43,11 +44,18 @@ has an entry for the two, such as "Kick + Bass". It shows the other track, and t
 one after the EQ. In other DAWs and in the VST3, the other track is just called
 "Auxiliary".
 
+## Phase
+
+Click "Phase" at the bottom of the window to see how far the bands turn the phase of
+each frequency. The dotted curve goes from -180° to 180°, with 0° in the middle, and
+jumps from one end to the other where it leaves this range. With Linear Phase, it stays
+at 0°. Bands that only work on one side have a fainter curve of their own.
+
 ## Output
 
-Move the mouse over "Output" at the bottom of the window to see everything that
-happens after the bands: the output gain, the scale, the phase (Ø) and auto gain.
-What isn't as usual is yellow, also while the menu is closed. Scroll there to change
+Move the mouse over the loudspeaker at the bottom of the window to see everything that
+happens after the bands: the output gain, the scale, inverting the phase and auto gain.
+What isn't as usual has another color, also while the menu is closed. Scroll there to change
 the output gain. The small arrow in the corner hides the meter.
 
 ## Scale
@@ -67,7 +75,7 @@ Bands without a gain scale something else:
 
 Louder nearly always sounds better, which makes it hard to judge an EQ. Auto gain
 keeps the loudness (LUFS) the same, whatever the bands do. The number on its
-button in the Output menu is the gain that this takes. It depends on the sound, so
+button in this menu is the gain that this takes. It depends on the sound, so
 it moves slowly when the music changes. The output gain comes on top. A and B each
 have their own auto gain, so you can turn it on in only one of them.
 
@@ -83,7 +91,28 @@ heard slightly before a sharp sound. A longer filter is more exact at low
 frequencies, but it delays the sound more. Dynamic bands need 16384 samples or
 less, or 32768 at 96 kHz.
 
+## Skins
+
+The settings, at the top right of the graph, also let you choose a skin: the colors and
+pictures of the window. Your choice is for all projects. The plugin remembers it in this
+file:
+
+- **Linux**: `~/.config/pequliar-eq/settings.json`
+- **Windows**: `%APPDATA%\pequliar-eq\settings.json`
+- **Mac**: `~/Library/Application Support/pequliar-eq/settings.json`
+
+You can [make your own skin](assets/README.md#skins) if you build the plugin yourself.
+
+## Updates
+
+Click the name of the plugin at the top left to see its version and whether there is a
+newer one. Only this click makes the plugin ask GitHub, and once it has an answer, it
+doesn't ask again until you restart the DAW. GitHub then sees your IP address and the
+version of the plugin, and nothing else is sent.
+
 ## Hotkeys
+
+On a Mac, use Cmd instead of Ctrl. Alt is the Option key there.
 
 - Hold Alt for finer steps.
 - Hold Ctrl while you drag a band to change only its frequency or only its gain, depending on where you moved it first. You can press and release Ctrl at any time during the drag.
@@ -91,13 +120,31 @@ less, or 32768 at 96 kHz.
 - Scroll over a band with Ctrl to change its dynamic range.
 - Ctrl+C copies the selected bands, and Ctrl+V pastes them, also into another Pequliar EQ. This doesn't work between the CLAP and the VST3, or if the DAW runs every plugin in a process of its own.
 - Delete removes the selected bands.
-- Ctrl+Z undoes the last change, and Shift+Ctrl+Z redoes it. Click the window first, so that it gets the keys.
+- Ctrl+Z undoes the last change, and Ctrl+Y or Shift+Ctrl+Z redoes it. On Windows, only Ctrl+Y does. Click the window first, so that it gets the keys.
 
 # Installation
 
-On 64-bit Linux, unpack the latest release from GitHub, put `pequliar-eq.clap` in
-`~/.clap` or the whole folder `pequliar-eq.vst3` in `~/.vst3`, then restart your
-DAW. It needs glibc 2.36 or newer, which Debian 12 and Ubuntu 24.04 have.
+Download the latest release for your system from GitHub and unpack it. Copy
+`pequliar-eq.clap` or the whole folder `pequliar-eq.vst3` to its place, then restart
+your DAW.
+
+| System | Folder for the CLAP | Folder for the VST3 |
+| --- | --- | --- |
+| Linux | `~/.clap` | `~/.vst3` |
+| Windows | `C:\Program Files\Common Files\CLAP` | `C:\Program Files\Common Files\VST3` |
+| Mac | `~/Library/Audio/Plug-Ins/CLAP` | `~/Library/Audio/Plug-Ins/VST3` |
+
+- **Linux** needs an x86-64 processor and glibc 2.36 or newer, which Debian 12 and Ubuntu 24.04 have.
+- **Windows** needs version 10 or 11 and an x86-64 processor. If Smart App Control is on in Windows 11, it can block the plugin, because it has no paid signature.
+- **Macs** need macOS 11 or newer, with a processor from Apple or Intel. macOS blocks downloaded plugins that Apple hasn't checked, which takes a paid account. To allow this one, copy it to its place and run this in the Terminal:
+
+```shell
+xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/CLAP/pequliar-eq.clap
+xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/pequliar-eq.vst3
+```
+
+Pequliar is made on Linux. The versions for Windows and Mac haven't been tested in a
+DAW yet, so reports are welcome.
 
 Take the CLAP if your DAW supports both. In REAPER, only the CLAP can show the names
 of other tracks and follow the sample rate of the project.
@@ -111,13 +158,15 @@ of other tracks and follow the sample rate of the project.
 | --- | --- |
 | `crates/pequliar-dsp` | The audio processing. It knows nothing about plugins, and only uses a library for Fourier transforms. |
 | `crates/pequliar-plugin` | The plugin itself: it connects `pequliar-dsp` to a DAW, and draws the window. |
-| `scripts/install.sh` | Builds the plugin and copies it to `~/.clap` and `~/.vst3`. |
-| `.github/workflows/release.yml` | Builds the plugin and publishes it on GitHub for every version tag. |
+| `assets` | The skins, the icons, the font, and how to replace them with your own. |
+| `scripts/bundle.sh` | Turns the built library into a CLAP and a VST3. |
+| `scripts/install.sh` | Builds the plugin and puts both in your plugin folders. |
+| `.github/workflows/release.yml` | Builds the plugin for all systems, and publishes it on GitHub for every version tag. |
 | `about.toml`, `about.hbs` | How to collect the licenses of the libraries for a release. |
 
 # Building
 
-On Linux, run:
+On Linux or a Mac, run:
 
 ```shell
 cargo test                 # run all tests
@@ -130,16 +179,21 @@ Alternatively -- if you don't want to install it in your plugin folders -- run:
 cargo test
 cargo build --release -p pequliar-plugin
 
-# The CLAP
-cp target/release/libpequliar_plugin.so pequliar-eq.clap
-
-# The VST3, which is a folder
-vst3="pequliar-eq.vst3/Contents/$(uname -m)-linux"
-mkdir -p "$vst3"
-cp target/release/libpequliar_plugin.so "$vst3/pequliar-eq.so"
+# Writes pequliar-eq.clap and pequliar-eq.vst3 to this folder
+bash scripts/bundle.sh target/release/libpequliar_plugin.so
 ```
 
-This needs Rust 1.95 or newer.
+On a Mac, the library ends in `.dylib`. On Windows, run these in Git Bash, where the
+library is `target/release/pequliar_plugin.dll`.
+
+This needs Rust 1.95 or newer, and a C compiler.
+
+Some of the tests check the sound itself, such as whether the plugin adds distortion and
+whether the graph shows what it really does. Another one measures the speed:
+
+```shell
+cargo test --release speed -- --ignored --nocapture
+```
 
 # License
 
@@ -150,5 +204,5 @@ terms of the GNU General Public License as published by the Free Software
 Foundation, either version 3 of the License, or (at your option) any later
 version. It comes without any warranty. See [LICENSE](LICENSE) for the details.
 
-It uses libraries with licenses of their own. Every release has their notices in
-`THIRD-PARTY-LICENSES.txt`.
+It uses libraries, a font and icons with licenses of their own. Every release has their
+notices in `THIRD-PARTY-LICENSES.txt`.

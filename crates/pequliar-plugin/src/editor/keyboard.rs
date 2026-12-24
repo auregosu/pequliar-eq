@@ -4,47 +4,54 @@
 //! Finds out whether Shift, Ctrl and Alt are held.
 //!
 //! A window only hears about keys while it has the keyboard, and the DAW often
-//! has it instead. So on Linux this asks the display server directly.
+//! has it instead. So this asks the system directly.
+//!
+//! On a Mac, Cmd does what Ctrl does elsewhere, and Alt is called Option.
 
 use egui::{Id, Ui};
+
+pub const COMMAND: &str = if cfg!(target_os = "macos") {
+    "Cmd"
+} else {
+    "Ctrl"
+};
+pub const ALT: &str = if cfg!(target_os = "macos") {
+    "Option"
+} else {
+    "Alt"
+};
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Held {
     shift: bool,
-    ctrl: bool,
+    command: bool,
     alt: bool,
 }
 
 #[derive(Default)]
 pub struct Keyboard {
-    #[cfg(target_os = "linux")]
-    server: Option<server::Connection>,
+    system: Option<system::Connection>,
 }
 
 impl Keyboard {
     /// Call this when the window opens.
     pub fn connect() -> Self {
         Self {
-            #[cfg(target_os = "linux")]
-            server: server::Connection::open(),
+            system: system::Connection::open(),
         }
     }
 
     /// Call this at the start of every frame.
     pub fn update(&self, ui: &Ui) {
-        #[cfg(target_os = "linux")]
-        let held = self.server.as_ref().and_then(server::Connection::held);
-        #[cfg(not(target_os = "linux"))]
-        let held = None;
-
         // While typing a number, these keys only belong to the text.
         let held = if ui.text_edit_focused() {
             Held::default()
         } else {
+            let held = self.system.as_ref().and_then(system::Connection::held);
             held.unwrap_or_else(|| {
                 ui.input(|input| Held {
                     shift: input.modifiers.shift,
-                    ctrl: input.modifiers.ctrl,
+                    command: input.modifiers.command,
                     alt: input.modifiers.alt,
                 })
             })
@@ -59,8 +66,8 @@ pub fn shift_held(ui: &Ui) -> bool {
 }
 
 /// Ctrl keeps a dragged band on one axis, and is part of shortcuts.
-pub fn ctrl_held(ui: &Ui) -> bool {
-    held(ui).ctrl
+pub fn command_held(ui: &Ui) -> bool {
+    held(ui).command
 }
 
 /// Alt makes everything move in finer steps.
@@ -77,7 +84,7 @@ fn id() -> Id {
 }
 
 #[cfg(target_os = "linux")]
-mod server {
+mod system {
     use super::Held;
     use x11rb::{
         connection::Connection as _,
@@ -85,6 +92,7 @@ mod server {
         rust_connection::RustConnection,
     };
 
+    /// To the display server.
     pub struct Connection {
         connection: RustConnection,
         root: Window,
@@ -103,8 +111,64 @@ mod server {
             let keys = pointer.reply().ok()?.mask;
             Some(Held {
                 shift: keys.contains(KeyButMask::SHIFT),
-                ctrl: keys.contains(KeyButMask::CONTROL),
+                command: keys.contains(KeyButMask::CONTROL),
                 alt: keys.contains(KeyButMask::MOD1),
+            })
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod system {
+    use super::Held;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT,
+    };
+
+    /// Windows answers without one.
+    pub struct Connection;
+
+    impl Connection {
+        pub fn open() -> Option<Self> {
+            Some(Self)
+        }
+
+        pub fn held(&self) -> Option<Held> {
+            Some(Held {
+                shift: is_down(VK_SHIFT),
+                command: is_down(VK_CONTROL),
+                alt: is_down(VK_MENU),
+            })
+        }
+    }
+
+    fn is_down(key: VIRTUAL_KEY) -> bool {
+        // SAFETY: this only reads a number and accepts every key.
+        let state = unsafe { GetAsyncKeyState(key.into()) };
+        // The highest bit says that the key is down, which makes it negative.
+        state < 0
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod system {
+    use super::Held;
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags};
+
+    /// macOS answers without one.
+    pub struct Connection;
+
+    impl Connection {
+        pub fn open() -> Option<Self> {
+            Some(Self)
+        }
+
+        pub fn held(&self) -> Option<Held> {
+            let keys = NSEvent::modifierFlags_class();
+            Some(Held {
+                shift: keys.contains(NSEventModifierFlags::Shift),
+                command: keys.contains(NSEventModifierFlags::Command),
+                alt: keys.contains(NSEventModifierFlags::Option),
             })
         }
     }

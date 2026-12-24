@@ -6,13 +6,16 @@
 use std::time::{Duration, Instant};
 
 use egui::{
-    Align2, Button, CornerRadius, FontId, Margin, Rect, RichText, Sense, Shape, Stroke, Ui,
-    UiBuilder, containers::menu::MenuButton, pos2, vec2,
+    Align2, Button, CornerRadius, FontId, Margin, Rect, RichText, Sense, Stroke, Ui, UiBuilder,
+    containers::menu::MenuButton, pos2, vec2,
 };
 use pequliar_dsp::Readings;
 use serde::{Deserialize, Serialize};
 
-use super::theme;
+use super::{
+    icons::Icon,
+    skin::{colors, framed},
+};
 use crate::shared::Shared;
 
 pub const WIDTH: f32 = 56.0;
@@ -207,14 +210,18 @@ impl Meter {
             Align2::CENTER_TOP,
             number(large),
             FontId::proportional(13.0),
-            if clips { theme::WARNING } else { theme::TEXT },
+            if clips {
+                colors().warning
+            } else {
+                colors().text
+            },
         );
         ui.painter().text(
             pos2(center, area.top() + 41.0),
             Align2::CENTER_TOP,
             small,
             FontId::proportional(9.5),
-            theme::DIM,
+            colors().text_dim,
         );
     }
 }
@@ -239,9 +246,9 @@ pub fn tab(ui: &mut Ui, area: Rect, is_shown: &mut bool) {
         *is_shown = !*is_shown;
     }
     let (fill, color) = if response.hovered() {
-        (ui.visuals().widgets.hovered.weak_bg_fill, theme::TEXT)
+        (ui.visuals().widgets.hovered.weak_bg_fill, colors().text)
     } else {
-        (theme::PANEL, theme::DIM)
+        (colors().panel, colors().text_dim)
     };
     let corners = CornerRadius {
         nw: 5,
@@ -250,13 +257,9 @@ pub fn tab(ui: &mut Ui, area: Rect, is_shown: &mut bool) {
         se: 0,
     };
     ui.painter().rect_filled(area, corners, fill);
-    let arrow = area.center() + vec2(0.0, 0.5);
     // It points to where the meter goes.
-    let side = if *is_shown { 1.0 } else { -1.0 };
-    let points = [vec2(-5.0, -2.5), vec2(0.0, 2.5), vec2(5.0, -2.5)];
-    let points = points.map(|point| arrow + point * side).to_vec();
-    ui.painter()
-        .add(Shape::line(points, Stroke::new(1.5, color)));
+    let arrow = if *is_shown { Icon::Down } else { Icon::Up };
+    arrow.paint(ui.painter(), area.center(), 16.0, color);
 }
 
 fn number(level: f32) -> String {
@@ -275,23 +278,22 @@ fn mode_button(ui: &mut Ui, area: Rect, mode: &mut Mode) {
         ui.spacing_mut().button_padding.x = 2.0;
         let name = RichText::new(mode.name()).size(10.0);
         let button = Button::new(name).min_size(place.size());
-        let (response, _) = MenuButton::from_button(button).ui(ui, |ui| {
-            for choice in Mode::ALL {
-                if ui
-                    .selectable_label(*mode == choice, choice.description())
-                    .clicked()
-                {
-                    *mode = choice;
-                    ui.close();
+        let response = framed(ui, false, |ui| {
+            let menu = MenuButton::from_button(button).ui(ui, |ui| {
+                for choice in Mode::ALL {
+                    if ui
+                        .selectable_label(*mode == choice, choice.description())
+                        .clicked()
+                    {
+                        *mode = choice;
+                        ui.close();
+                    }
                 }
-            }
+            });
+            menu.0
         });
-        // The same arrow as on the other menus that show a choice.
-        let arrow = response.rect.right_center() - vec2(4.5, 0.0);
-        let corners = [vec2(-3.0, -2.0), vec2(3.0, -2.0), vec2(0.0, 2.5)];
-        let corners = corners.map(|corner| arrow + corner).to_vec();
-        let shape = Shape::convex_polygon(corners, theme::TEXT, Stroke::NONE);
-        ui.painter().add(shape);
+        let arrow = response.rect.right_center() - vec2(5.0, 0.0);
+        Icon::Down.paint(ui.painter(), arrow, 9.0, colors().text);
     });
 }
 
@@ -316,7 +318,7 @@ fn draw_scale(ui: &Ui, area: Rect, mode: Mode) {
             Align2::LEFT_CENTER,
             format!("{level}{unit}"),
             FontId::proportional(9.5),
-            theme::DIM,
+            colors().text_dim,
         );
     }
 }
@@ -331,19 +333,19 @@ fn draw_bars(ui: &Ui, area: Rect, mode: Mode, levels: &[f32]) {
             ui.painter().rect_filled(part, 2.0, color);
         };
         let y = height(area, mode, *level);
-        part(area.top(), area.bottom(), theme::GRAPH);
-        part(y, area.bottom(), theme::METER);
+        part(area.top(), area.bottom(), colors().graph);
+        part(y, area.bottom(), colors().meter);
         if *level > 0.0 {
-            part(y, height(area, mode, 0.0), theme::WARNING);
+            part(y, height(area, mode, 0.0), colors().warning);
         }
     }
     // The lines go over the bars, so that a level is easy to read.
     let (bottom, top) = mode.scale();
     for level in (bottom..=top).step_by(SCALE_STEP as usize) {
         let color = if level == 0 {
-            theme::TEXT
+            colors().text
         } else {
-            theme::BACKGROUND
+            colors().background
         };
         ui.painter().hline(
             area.left()..=area.left() + 2.0 * BAR_WIDTH + 2.0,

@@ -29,6 +29,9 @@ const MOMENTARY_STEPS: usize = 4;
 /// Short-term loudness looks at this many: 3 s.
 const SHORT_TERM_STEPS: usize = 30;
 
+/// The sound is copied in pieces of at most this many samples.
+const CHUNK: usize = 64;
+
 /// 0 VU is a sine whose peaks reach this level, in dBFS.
 const VU_REFERENCE: f64 = -18.0;
 /// These make the needle reach 99% of a new level after 300 ms and overshoot by
@@ -102,11 +105,34 @@ impl Meter {
         self.readings.integrated = SILENCE_DB;
     }
 
-    /// Measures one left and right sample. This never allocates.
+    /// Forgets all past audio, without allocating memory.
+    pub fn reset(&mut self) {
+        self.needles = Default::default();
+        self.weighting.reset();
+        self.fast.clear();
+        self.slow.clear();
+        self.readings = Readings::default();
+        self.restart_integrated();
+    }
+
+    /// Measures some left and right samples. This never allocates.
     ///
     /// `counts` says whether the sound belongs to the mix. If not, it is left
     /// out of the integrated loudness.
-    pub fn process(&mut self, frame: [f64; 2], counts: bool) {
+    pub fn process(&mut self, frames: &[[f64; 2]], counts: bool) {
+        for frames in frames.chunks(CHUNK) {
+            let mut weighted = [[0.0; 2]; CHUNK];
+            let weighted = &mut weighted[..frames.len()];
+            weighted.copy_from_slice(frames);
+            self.weighting.process(weighted);
+            for (frame, weighted) in frames.iter().zip(weighted) {
+                self.add(*frame, power(*weighted), counts);
+            }
+        }
+    }
+
+    /// `weighted` is the power of the sample after [`Weighting`].
+    fn add(&mut self, frame: [f64; 2], weighted: f64, counts: bool) {
         self.step_counts &= counts;
         for (needle, sample) in self.needles.iter_mut().zip(frame) {
             needle.follow(sample.abs(), self.needle_step);
@@ -116,7 +142,7 @@ impl Meter {
             self.readings.rms = self.fast.mean(RMS_STEPS).map(decibels);
             self.readings.vu = self.needles.each_ref().map(Needle::vu);
         }
-        if self.slow.add([self.weighting.power(frame)]) {
+        if self.slow.add([weighted]) {
             let [momentary] = self.slow.mean(MOMENTARY_STEPS);
             let [short_term] = self.slow.mean(SHORT_TERM_STEPS);
             self.readings.momentary = loudness(momentary);
@@ -150,12 +176,17 @@ pub(crate) fn loudness(power: f64) -> f64 {
     (decibels(power) - 0.691).max(SILENCE_DB)
 }
 
+/// The power of a left and right sample together, for [`loudness`].
+#[inline]
+pub(crate) fn power([left, right]: [f64; 2]) -> f64 {
+    left * left + right * right
+}
+
 /// Weighs the frequencies of stereo audio the way ears do.
 #[derive(Clone)]
 pub(crate) struct Weighting {
     filters: [Coefficients; 2],
-    /// For the left and the right channel.
-    memory: [[Biquad; 2]; 2],
+    memory: [Biquad; 2],
 }
 
 impl Weighting {
@@ -170,21 +201,14 @@ impl Weighting {
         k_weighting(sample_rate)
     }
 
-    /// The power of one left and right sample together, for [`loudness`].
-    #[inline]
-    pub fn power(&mut self, frame: [f64; 2]) -> f64 {
-        let mut power = 0.0;
-        for (memory, sample) in self.memory.iter_mut().zip(frame) {
-            let weighted = self
-                .filters
-                .iter()
-                .zip(memory)
-                .fold(sample, |sample, (filter, memory)| {
-                    memory.process(filter, sample)
-                });
-            power += weighted * weighted;
+    pub fn process(&mut self, frames: &mut [[f64; 2]]) {
+        for (memory, filter) in self.memory.iter_mut().zip(&self.filters) {
+            memory.process(filter, frames);
         }
-        power
+    }
+
+    fn reset(&mut self) {
+        self.memory = Default::default();
     }
 }
 
@@ -242,6 +266,12 @@ impl<const STEPS: usize, const VALUES: usize> Steps<STEPS, VALUES> {
             samples: 0,
             samples_per_step: (samples_per_step.round() as u32).max(1),
         }
+    }
+
+    fn clear(&mut self) {
+        self.finished = [[0.0; VALUES]; STEPS];
+        self.sum = [0.0; VALUES];
+        self.samples = 0;
     }
 
     /// Returns whether this finished a step.

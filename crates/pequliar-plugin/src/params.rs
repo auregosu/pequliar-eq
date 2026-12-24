@@ -212,6 +212,23 @@ impl EqParams {
         f64::from(advance(&self.scale, samples)) / 100.0
     }
 
+    /// Whether anything that can be heard is changing right now, or could change at
+    /// any time because it follows the sound.
+    pub fn is_moving(&self) -> bool {
+        let is_moving = |band: &BandParams| band.is_active() && band.is_moving();
+        [&self.output_gain, &self.scale]
+            .iter()
+            .any(|param| param.smoothed.is_smoothing())
+            || self.bands.iter().any(is_moving)
+    }
+
+    /// Lets every parameter arrive at once where it was going.
+    pub fn finish_moving(&self) {
+        finish(&self.output_gain);
+        finish(&self.scale);
+        self.bands.iter().for_each(BandParams::finish_moving);
+    }
+
     pub fn allows_dynamics(&self) -> bool {
         self.linear_length()
             .is_none_or(|length| length <= LONGEST_WITH_DYNAMICS)
@@ -263,6 +280,19 @@ impl BandParams {
 
     pub fn is_active(&self) -> bool {
         self.used.value() && self.on.value()
+    }
+
+    fn is_moving(&self) -> bool {
+        self.is_dynamic() || self.smoothed().iter().any(|p| p.smoothed.is_smoothing())
+    }
+
+    /// Lets every parameter arrive at once where it was going.
+    pub fn finish_moving(&self) {
+        self.smoothed().into_iter().for_each(finish);
+    }
+
+    fn smoothed(&self) -> [&FloatParam; 4] {
+        [&self.frequency, &self.gain, &self.q, &self.dynamics.range]
     }
 
     pub fn filter_shape(&self) -> Shape {
@@ -430,8 +460,12 @@ impl DynamicsParams {
     }
 }
 
+fn finish(param: &FloatParam) {
+    param.smoothed.reset(param.value());
+}
+
 /// The value of a parameter `samples` after the last call.
-fn advance(param: &FloatParam, samples: u32) -> f32 {
+pub fn advance(param: &FloatParam, samples: u32) -> f32 {
     if param.smoothed.is_smoothing() {
         param.smoothed.next_step(samples)
     } else {

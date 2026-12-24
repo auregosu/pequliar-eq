@@ -1,60 +1,74 @@
 // Copyright (C) 2026 Aureliusz Litwin
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The colors of the window.
+//! The font of the window, and what all skins have in common.
 
-use egui::{Color32, Context, CornerRadius, Stroke, Visuals};
+use std::borrow::Cow;
 
-pub const BACKGROUND: Color32 = Color32::from_rgb(0x15, 0x17, 0x1c);
-pub const PANEL: Color32 = Color32::from_rgb(0x1e, 0x21, 0x28);
-/// The middle of the graph. It fades to black from there.
-pub const GRAPH: Color32 = Color32::from_rgb(0x0f, 0x11, 0x15);
-pub const GRID: Color32 = Color32::from_rgb(0x23, 0x27, 0x2f);
-pub const GRID_CENTER: Color32 = Color32::from_rgb(0x3a, 0x40, 0x4c);
-pub const TEXT: Color32 = Color32::from_rgb(0xd8, 0xdc, 0xe4);
-pub const DIM: Color32 = Color32::from_rgb(0x8a, 0x91, 0x9e);
-pub const CURVE: Color32 = Color32::from_rgb(0xf4, 0xc9, 0x5d);
-pub const METER: Color32 = Color32::from_rgb(0x4f, 0x9d, 0xa6);
-/// The two spectra: before and after the EQ, or two parts of the sound.
-pub const SPECTRA: [Color32; 2] = [Color32::from_rgb(0xc9, 0x7b, 0xe8), METER];
-/// The ends of the range that Shift lets the user listen to.
-pub const LISTEN: Color32 = Color32::from_rgb(0xff, 0x3b, 0x3b);
-pub const WARNING: Color32 = Color32::from_rgb(0xe8, 0x5d, 0x5d);
+use egui::{
+    Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontTweak, Stroke, Visuals,
+    epaint::text::VariationCoords,
+};
 
-const BANDS: [Color32; 8] = [
-    Color32::from_rgb(0x6f, 0xc3, 0xdf),
-    Color32::from_rgb(0xe8, 0x8d, 0x67),
-    Color32::from_rgb(0x9b, 0xd1, 0x7a),
-    Color32::from_rgb(0xc7, 0x8b, 0xe0),
-    Color32::from_rgb(0xe5, 0xc0, 0x5c),
-    Color32::from_rgb(0x7d, 0x9c, 0xf0),
-    Color32::from_rgb(0xe8, 0x7f, 0xa6),
-    Color32::from_rgb(0x5f, 0xc9, 0xa8),
-];
+use super::{assets, colors::Colors};
 
-pub fn band_color(index: usize) -> Color32 {
-    BANDS[index % BANDS.len()]
+/// For fonts that can have any weight. Thin letters are hard to read on a dark
+/// background.
+const WEIGHT: f32 = 450.0;
+
+/// Text is written in the font in `assets/fonts`. All of its digits are equally wide, so
+/// that a number doesn't shake while it changes. The fonts that come with egui have the
+/// letters that it lacks.
+fn fonts() -> FontDefinitions {
+    const NAME: &str = "window";
+
+    let mut fonts = FontDefinitions::default();
+    if let Some(bytes) = assets::file("fonts/window") {
+        let mut font = match bytes {
+            Cow::Borrowed(bytes) => FontData::from_static(bytes),
+            Cow::Owned(bytes) => FontData::from_owned(bytes),
+        };
+        font.tweak = FontTweak {
+            coords: VariationCoords::new([(b"wght", WEIGHT)]),
+            ..FontTweak::default()
+        };
+        fonts.font_data.insert(NAME.to_owned(), font.into());
+        let order = fonts.families.entry(FontFamily::Proportional).or_default();
+        order.insert(0, NAME.to_owned());
+    }
+    fonts
 }
 
-pub fn apply(context: &Context) {
+/// How long menus, tooltips and the panel take to fade in or out, in seconds.
+const FADE_TIME: f32 = 0.15;
+
+/// Call this once for every window.
+pub fn prepare(context: &Context) {
+    context.set_fonts(fonts());
+    context.all_styles_mut(|style| style.animation_time = FADE_TIME);
+}
+
+/// Gives the menus and buttons of egui the colors of a skin.
+pub fn apply(context: &Context, colors: &Colors) {
     let mut visuals = Visuals::dark();
-    visuals.panel_fill = BACKGROUND;
-    visuals.window_fill = PANEL;
-    visuals.extreme_bg_color = GRAPH;
-    visuals.selection.bg_fill = CURVE.gamma_multiply(0.28);
-    visuals.selection.stroke = Stroke::new(1.0, CURVE);
+    visuals.panel_fill = colors.background;
+    visuals.window_fill = colors.panel;
+    visuals.window_stroke = Stroke::new(1.0, colors.border);
+    visuals.extreme_bg_color = colors.graph;
+    visuals.selection.bg_fill = colors.button_on;
+    visuals.selection.stroke = Stroke::new(1.0, colors.accent);
     let widgets = &mut visuals.widgets;
     for (state, fill) in [
-        (&mut widgets.noninteractive, PANEL),
-        (&mut widgets.inactive, Color32::from_rgb(0x2a, 0x2e, 0x37)),
-        (&mut widgets.hovered, Color32::from_rgb(0x36, 0x3b, 0x46)),
-        (&mut widgets.active, Color32::from_rgb(0x42, 0x48, 0x55)),
-        (&mut widgets.open, Color32::from_rgb(0x36, 0x3b, 0x46)),
+        (&mut widgets.noninteractive, colors.panel),
+        (&mut widgets.inactive, colors.button),
+        (&mut widgets.hovered, colors.button_hover),
+        (&mut widgets.active, colors.button_pressed),
+        (&mut widgets.open, colors.button_hover),
     ] {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
         state.bg_stroke = Stroke::NONE;
-        state.fg_stroke = Stroke::new(1.0, TEXT);
+        state.fg_stroke = Stroke::new(1.0, colors.text);
         state.corner_radius = CornerRadius::same(4);
         state.expansion = 0.0;
     }

@@ -3,9 +3,9 @@
 
 //! Keeps the EQ as loud as the original sound, if the user wants that.
 
-use pequliar_dsp::{AutoGain, DynamicsSettings, MovedBand, db_to_gain};
+use pequliar_dsp::{AutoGain, DynamicsSettings, MovedBand};
 
-use crate::{params::BAND_COUNT, ramp::Ramp, shared::Tap};
+use crate::{params::BAND_COUNT, ramp::Gain, shared::Tap};
 
 /// How long the gain takes to get most of the way, in seconds. It falls fast,
 /// because the sound gets too loud otherwise when a cut is turned off.
@@ -42,9 +42,7 @@ pub struct Leveler {
     other_dynamics: AllDynamics,
     /// How many samples until the next look at the sound.
     wait: usize,
-    gain_db: f64,
-    /// The same as `gain_db`, but as a multiplier for each sample.
-    gain: Ramp,
+    gain: Gain,
 }
 
 impl Leveler {
@@ -58,8 +56,7 @@ impl Leveler {
             dynamics: [None; BAND_COUNT],
             other_dynamics: [None; BAND_COUNT],
             wait: 0,
-            gain_db: 0.0,
-            gain: Ramp::at(1.0),
+            gain: Gain::at(0.0),
         }
     }
 
@@ -109,15 +106,15 @@ impl Leveler {
 
     fn move_gain(&mut self, samples: usize) {
         let target = self.target_db();
-        let distance = target - self.gain_db;
-        if distance.abs() < ARRIVED {
-            self.gain_db = target;
+        let distance = target - self.gain.db();
+        let next = if distance.abs() < ARRIVED {
+            target
         } else {
             let time = if distance < 0.0 { FALL_TIME } else { RISE_TIME };
             let seconds = samples as f64 / self.sample_rate;
-            self.gain_db += distance * (1.0 - (-seconds / time).exp());
-        }
-        self.gain.glide(db_to_gain(self.gain_db), samples);
+            target - distance * (-seconds / time).exp()
+        };
+        self.gain.glide(next, samples);
     }
 
     fn target_db(&mut self) -> f64 {
@@ -152,15 +149,18 @@ impl Leveler {
         }
     }
 
-    /// The gain for the next sample, as a multiplier.
-    #[inline]
-    pub fn next(&mut self) -> f64 {
-        self.gain.next()
+    /// Whether it needs to know what is played.
+    pub fn is_listening(&self) -> bool {
+        self.is_listening
     }
 
-    /// Takes note of one sample before and after the bands.
-    #[inline]
-    pub fn measure(&mut self, before: [f64; 2], after: [f64; 2]) {
+    /// Multiplies each of these by the gain at that moment.
+    pub fn apply(&mut self, gains: &mut [f64]) {
+        self.gain.apply(gains);
+    }
+
+    /// Takes note of some samples before and after the bands.
+    pub fn measure(&mut self, before: &[[f64; 2]], after: &[[f64; 2]]) {
         if self.now.is_on {
             self.auto.measure(before, after);
         }
@@ -168,12 +168,11 @@ impl Leveler {
 
     /// Jumps straight to the gain that it was moving to.
     pub fn finish(&mut self) {
-        self.gain_db = self.target_db();
-        self.gain = Ramp::at(db_to_gain(self.gain_db));
+        self.gain = Gain::at(self.target_db());
     }
 
     /// The gain now. `None` if it is turned off.
     pub fn shown(&self) -> Option<f64> {
-        self.now.is_on.then_some(self.gain_db)
+        self.now.is_on.then_some(self.gain.db())
     }
 }

@@ -14,20 +14,28 @@ mod editor;
 mod engine;
 mod entry;
 mod follower;
+#[cfg(test)]
+mod integrity;
 mod linear;
 mod listen;
 mod params;
+mod preferences;
 mod ramp;
 mod reaper;
 mod runner;
 mod shared;
+#[cfg(test)]
+mod speed;
+#[cfg(test)]
+mod testing;
+mod updates;
 
-use editor::EqEditor;
-use engine::{BLOCK_SIZE, Engine, SILENCE};
+use editor::{EqEditor, Errands};
+use engine::Engine;
 use linear::{Linear, Workshop};
 use params::{AUXILIARY_COUNT, EqParams};
 use reaper::Daw;
-use shared::Shared;
+use shared::{Shared, lock};
 
 pub struct Pequliar {
     params: Arc<EqParams>,
@@ -45,6 +53,8 @@ pub enum Task {
     Linear(linear::Task),
     /// Only on the main thread.
     AskForRouting,
+    /// On a thread that has time.
+    LookForUpdate,
 }
 
 impl Default for Pequliar {
@@ -95,8 +105,12 @@ impl Plugin for Pequliar {
     }
 
     fn editor(&mut self, executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
-        let ask_for_routing = Box::new(move || executor.execute_gui(Task::AskForRouting));
-        editor::create(self.params.clone(), self.shared.clone(), ask_for_routing)
+        let other = executor.clone();
+        let errands = Errands {
+            ask_for_routing: Box::new(move || executor.execute_gui(Task::AskForRouting)),
+            look_for_update: Box::new(move || other.execute_background(Task::LookForUpdate)),
+        };
+        editor::create(self.params.clone(), self.shared.clone(), errands)
     }
 
     fn task_executor(&mut self) -> TaskExecutor<Self> {
@@ -110,6 +124,7 @@ impl Plugin for Pequliar {
                 let routing = unsafe { daw.routing() };
                 *shared.routing() = routing;
             }
+            Task::LookForUpdate => updates::look(),
         })
     }
 
@@ -131,6 +146,9 @@ impl Plugin for Pequliar {
         // were initialized. A VST3 has no CLAP host to ask.
         let project_rate = unsafe { self.daw.project_rate() };
         self.shared.set_project_rate(project_rate);
+        // The window may stay closed for now.
+        let needs_whole_track = lock(&self.params.ui).needs_whole_track();
+        self.shared.measure_always(needs_whole_track);
         let sample_rate = f64::from(buffer_config.sample_rate);
         self.engine.set_sample_rate(sample_rate);
         // This isn't the audio thread, so there is time to do it right here.
@@ -160,26 +178,13 @@ impl Plugin for Pequliar {
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
         self.follow_phase(context);
-        let samples = buffer.samples();
-        let channels = buffer.as_slice();
-        let mut frames = [[0.0; 2]; BLOCK_SIZE];
-        let mut auxiliary = SILENCE;
-
-        for start in (0..samples).step_by(BLOCK_SIZE) {
-            let count = BLOCK_SIZE.min(samples - start);
-            let frames = &mut frames[..count];
-            read(channels, start, frames);
-            for (input, frames) in aux.inputs.iter().zip(&mut auxiliary) {
-                read(input.as_slice_immutable(), start, &mut frames[..count]);
-            }
-            self.engine
-                .process(&self.params, &self.shared, frames, &auxiliary);
-            for (offset, frame) in frames.iter().enumerate() {
-                for (channel, sample) in channels.iter_mut().zip(frame) {
-                    channel[start + offset] = *sample as f32;
-                }
-            }
-        }
+        let auxiliary = std::array::from_fn(|input| {
+            // The DAW may leave out the auxiliary inputs.
+            let input = aux.inputs.get(input);
+            input.map_or(&[][..], |input| input.as_slice_immutable())
+        });
+        self.engine
+            .process(&self.params, &self.shared, buffer.as_slice(), auxiliary);
         ProcessStatus::Normal
     }
 }
@@ -219,21 +224,6 @@ impl Pequliar {
             };
             context.execute_background(Task::Linear(build));
         }
-    }
-}
-
-/// Fills `frames` with the samples from `start` on. A mono track counts as two
-/// equal channels.
-fn read(channels: &[&mut [f32]], start: usize, frames: &mut [[f64; 2]]) {
-    let (Some(left), Some(right)) = (channels.first(), channels.last()) else {
-        return;
-    };
-    for (offset, frame) in frames.iter_mut().enumerate() {
-        // The DAW may leave out the auxiliary inputs.
-        *frame = [left, right].map(|channel| {
-            let sample = channel.get(start + offset).copied();
-            f64::from(sample.unwrap_or(0.0))
-        });
     }
 }
 

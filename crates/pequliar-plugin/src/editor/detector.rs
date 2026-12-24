@@ -5,14 +5,14 @@
 //! of it.
 
 use egui::{
-    Button, Popup, PopupCloseBehavior, Rect, RichText, Shape, Stroke, Ui,
-    containers::menu::SubMenuButton, vec2,
+    Button, Popup, PopupCloseBehavior, RichText, Ui, containers::menu::SubMenuButton, vec2,
 };
 
 use super::{
     dynamics_panel::small_button,
     edit::Setter,
-    theme,
+    icons,
+    skin::colors,
     tracks::{cut, side},
 };
 use crate::{
@@ -44,15 +44,9 @@ pub fn detector_button(
         sounds.find(|sound| is_missing(*sound, routing.as_ref()))
     };
     // The spaces are for the arrow.
-    let response = small_button(ui, "Detector    ", !is_default, missing.is_some());
-    let arrow = Rect::from_center_size(
-        response.rect.right_center() - vec2(10.0, 0.0),
-        vec2(7.0, 5.0),
-    );
-    let color = ui.style().interact(&response).fg_stroke.color;
-    let corners = vec![arrow.left_top(), arrow.right_top(), arrow.center_bottom()];
-    ui.painter()
-        .add(Shape::convex_polygon(corners, color, Stroke::NONE));
+    let response = small_button(ui, None, "Detector    ", !is_default, missing.is_some());
+    let place = response.rect.right_center() - vec2(9.0, 0.0);
+    icons::arrow(ui.painter(), place, colors().text);
     if response.clicked() {
         ask_for_routing();
     }
@@ -109,7 +103,7 @@ fn menu(ui: &mut Ui, set: &mut Setter, bands: &[&BandParams], routing: Option<&R
             for sound in offered {
                 let mut text = RichText::new(name(sound, routing));
                 if is_missing(sound, routing) {
-                    text = text.color(theme::WARNING);
+                    text = text.color(colors().warning);
                 }
                 if ui.selectable_label(current == Some(sound), text).clicked() {
                     choose(sound);
@@ -162,7 +156,7 @@ fn use_range(band: &BandParams, range: DetectorRange, set: &mut Setter) {
 }
 
 fn title(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(11.0).color(theme::DIM));
+    ui.label(RichText::new(text).size(11.0).color(colors().text_dim));
 }
 
 /// Whether the band waits for channels that the track doesn't have. Only REAPER

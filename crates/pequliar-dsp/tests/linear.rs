@@ -69,14 +69,11 @@ fn normal_gains(bands: &[BandSettings], input: [f64; 2], frequency: f64) -> [f64
             band
         })
         .collect();
-    let response: Vec<[f64; 2]> = (0..1 << 15)
-        .map(|n| {
-            let input = if n == 0 { input } else { [0.0; 2] };
-            normal
-                .iter_mut()
-                .fold(input, |frame, band| band.process(frame))
-        })
-        .collect();
+    let mut response = vec![[0.0; 2]; 1 << 15];
+    response[0] = input;
+    for band in &mut normal {
+        band.process(&mut response);
+    }
     [0, 1].map(|channel| measure(&response, channel, 0, frequency).0)
 }
 

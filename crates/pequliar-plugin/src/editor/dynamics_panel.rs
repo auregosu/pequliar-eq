@@ -13,9 +13,9 @@ use super::{
     App,
     controls::{Quantity, knob},
     detector::detector_button,
-    icons::{Icon, icon_button},
+    icons::{self, HasIcon, Icon, colored_button},
     selection::each,
-    theme,
+    skin::{colors, framed},
     thresholds::{self, Heard},
 };
 use crate::{
@@ -38,7 +38,7 @@ impl App {
         let set = &mut self.editing.setter(host);
         let is_possible = self.params.allows_dynamics();
 
-        let line = Stroke::new(1.0, theme::GRID_CENTER);
+        let line = Stroke::new(1.0, colors().border);
         ui.painter()
             .vline(area.left(), area.y_range().shrink(12.0), line);
         let mut area = area;
@@ -47,9 +47,9 @@ impl App {
 
         let is_on = bands.iter().all(|band| band.dynamics.on.value());
         let color = if is_on && is_possible && shown.on.value() {
-            theme::band_color(main)
+            colors().band(main)
         } else {
-            theme::DIM
+            colors().text_dim
         };
         let at = |x: f32, y: f32, width: f32, height: f32| {
             Rect::from_min_size(area.min + vec2(x, y), vec2(width, height))
@@ -60,7 +60,7 @@ impl App {
             } else {
                 "Turn the dynamics on"
             };
-            if icon_button(ui, Icon::Power(color), hint).clicked() {
+            if colored_button(ui, Icon::Power, color, hint).clicked() {
                 for band in &bands {
                     set.set(&band.dynamics.on, !is_on);
                 }
@@ -77,7 +77,7 @@ impl App {
                     Align2::LEFT_CENTER,
                     "Threshold",
                     FontId::proportional(11.0),
-                    theme::DIM,
+                    colors().text_dim,
                 );
                 let heard = |band: &BandParams| {
                     let is_heard = band.is_active() && band.dynamics.on.value();
@@ -116,7 +116,7 @@ impl App {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.spacing_mut().button_padding = vec2(2.0, 0.0);
             ui.spacing_mut().interact_size.y = 0.0;
-            detector_button(ui, set, &bands, &self.shared, &self.ask_for_routing);
+            detector_button(ui, set, &bands, &self.shared, &self.errands.ask_for_routing);
             let curve = shown.dynamics.curve.value();
             let (name, other) = match curve {
                 CurveChoice::Linear => ("Linear", CurveChoice::Smooth),
@@ -125,14 +125,15 @@ impl App {
             let hint = "How the gain moves between the thresholds. Linear: every dB of the level \
                         moves it equally far. Smooth: it starts and stops gently, and moves \
                         faster in the middle.";
-            let button = small_button(ui, name, false, false);
+            let button = small_button(ui, curve.icon(), name, false, false);
             if button.on_hover_text(hint).clicked() {
                 for band in &bands {
                     set.set(&band.dynamics.curve, other);
                 }
             }
             // egui forgets a click that takes long, but not a drag.
-            let button = small_button(ui, "Listen", false, false).interact(Sense::drag());
+            let button = small_button(ui, Some(Icon::Listen), "Listen", false, false);
+            let button = button.interact(Sense::drag());
             let hint = "Hold to hear the sound that the band reacts to";
             if button.on_hover_text(hint).is_pointer_button_down_on() {
                 self.graph.heard_detector = Some(Listen {
@@ -152,24 +153,27 @@ fn too_long(ui: &Ui, area: Rect, sample_rate: f64) {
     let font = FontId::proportional(11.0);
     let text = ui
         .painter()
-        .layout(text, font, theme::WARNING, area.width());
-    ui.painter().galley(area.min, text, theme::WARNING);
+        .layout(text, font, colors().warning, area.width());
+    ui.painter().galley(area.min, text, colors().warning);
 }
 
-pub fn small_button(ui: &mut Ui, name: &str, is_on: bool, is_warning: bool) -> Response {
+pub fn small_button(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    name: &str,
+    is_on: bool,
+    is_warning: bool,
+) -> Response {
     let color = match (is_warning, is_on) {
-        (true, _) => theme::WARNING,
-        (false, true) => theme::CURVE,
-        (false, false) => theme::TEXT,
+        (true, _) => colors().warning,
+        (false, true) => colors().accent,
+        (false, false) => colors().text,
     };
-    let fill = if is_on {
-        ui.visuals().selection.bg_fill
-    } else {
-        ui.visuals().widgets.inactive.weak_bg_fill
-    };
-    let button = Button::new(RichText::new(name).size(11.0).color(color)).fill(fill);
-    // Unlike a minimum size, this puts the text in the middle.
-    ui.add_sized([BUTTON_WIDTH, 18.0], button)
+    let atoms = icons::beside(ui.ctx(), icon, RichText::new(name).size(11.0), color);
+    framed(ui, is_on, |ui| {
+        // Unlike a minimum size, this puts the text in the middle.
+        ui.add_sized([BUTTON_WIDTH, 18.0], Button::new(atoms).selected(is_on))
+    })
 }
 
 fn inside(ui: &mut Ui, area: Rect, contents: impl FnOnce(&mut Ui)) {

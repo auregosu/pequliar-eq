@@ -7,7 +7,7 @@ use egui::{Pos2, Response, Ui, Vec2};
 use nice_plug::params::FloatParam;
 
 use super::{
-    controls::speed, edit::Setter, keyboard::ctrl_held, scale::Scale, selection::Selection,
+    controls::speed, edit::Setter, keyboard::command_held, scale::Scale, selection::Selection,
 };
 use crate::params::{BandParams, EqParams, MAX_FREQUENCY, MAX_GAIN, MIN_FREQUENCY};
 
@@ -125,7 +125,7 @@ impl Drag {
         // keep what they see.
         let was_fixed = self.is_fixed;
         if !response.drag_stopped() {
-            self.is_fixed = ctrl_held(ui);
+            self.is_fixed = command_held(ui);
         }
         if response.drag_delta() != Vec2::ZERO || self.is_fixed != was_fixed {
             self.distance += response.drag_delta() * speed(ui);

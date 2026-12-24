@@ -244,13 +244,13 @@ fn extreme_settings_stay_stable() {
 /// to a single click. Between -180 and 180.
 fn measure_phase(settings: &FilterSettings, sample_rate: f64, frequency: f64) -> f64 {
     let cascade = settings.design(sample_rate);
-    let mut memories = vec![Biquad::default(); cascade.sections().len()];
+    let mut response = vec![[0.0; 2]; sample_rate as usize];
+    response[0] = [1.0; 2];
+    for section in cascade.sections() {
+        Biquad::default().process(section, &mut response);
+    }
     let (mut real, mut imaginary) = (0.0, 0.0);
-    for n in 0..sample_rate as usize {
-        let mut sample = if n == 0 { 1.0 } else { 0.0 };
-        for (memory, section) in memories.iter_mut().zip(cascade.sections()) {
-            sample = memory.process(section, sample);
-        }
+    for (n, [sample, _]) in response.into_iter().enumerate() {
         let angle = TAU * frequency * n as f64 / sample_rate;
         real += sample * angle.cos();
         imaginary -= sample * angle.sin();
@@ -277,7 +277,7 @@ fn all_pass_phase_is_right_and_never_jumps() {
                 scale: 1.0,
             };
             let cascade = settings.design(sample_rate);
-            let phase = |frequency| cascade.all_pass_phase_at(sample_rate, frequency);
+            let phase = |frequency| cascade.phase_at(sample_rate, frequency);
             for at in [40.0, 200.0, 900.0, 5_000.0, 17_000.0] {
                 let turns = (phase(at) - measure_phase(&settings, sample_rate, at)) / 360.0;
                 assert!(
@@ -292,6 +292,46 @@ fn all_pass_phase_is_right_and_never_jumps() {
             assert!(steps[0].abs() < 1e-6);
             // Always further down, so it never starts again after a full turn.
             assert!(steps.is_sorted_by(|before, after| after <= before));
+        }
+    }
+}
+
+/// The graph draws the phase of all kinds of filters.
+#[test]
+fn phase_is_right_and_only_jumps_where_nothing_is_left() {
+    let sample_rate = 48_000.0;
+    for shape in SHAPES {
+        for slope in [Slope::Db6, Slope::Db12, Slope::Db48] {
+            for (frequency, gain, q) in [
+                (100.0, 6.0, 1.0),
+                (1_000.0, -18.0, 0.3),
+                (1_000.0, 18.0, 8.0),
+                (15_000.0, -9.0, 1.0),
+            ] {
+                let settings = settings(shape, slope, frequency, gain, q);
+                let cascade = settings.design(sample_rate);
+                // The phase of almost nothing can't be measured.
+                let heard = |at: &f64| cascade.gain_db_at(sample_rate, *at) > -80.0;
+                for at in [40.0, 900.0, 17_000.0].into_iter().filter(heard) {
+                    let phase = cascade.phase_at(sample_rate, at);
+                    let turns = (phase - measure_phase(&settings, sample_rate, at)) / 360.0;
+                    assert!(
+                        (turns - turns.round()).abs() < 1e-4,
+                        "{settings:?} at {at} Hz"
+                    );
+                }
+                let mut last = cascade.phase_at(sample_rate, 10.0);
+                for step in 1..20_000 {
+                    let at = 10.0 * 2_350f64.powf(f64::from(step) / 20_000.0);
+                    let phase = cascade.phase_at(sample_rate, at);
+                    let is_silent = cascade.gain_db_at(sample_rate, at) < -40.0;
+                    assert!(
+                        (phase - last).abs() < 5.0 || is_silent,
+                        "{settings:?}: from {last} to {phase} at {at} Hz"
+                    );
+                    last = phase;
+                }
+            }
         }
     }
 }
@@ -392,7 +432,7 @@ fn the_scale_of_an_all_pass_changes_only_the_phase() {
             // Far from the centre, the phase follows the scale.
             let phase = |scale| {
                 let filter = scaled(Shape::AllPass, slope, 1.0, scale);
-                filter.design(48_000.0).all_pass_phase_at(48_000.0, 20.0)
+                filter.design(48_000.0).phase_at(48_000.0, 20.0)
             };
             let ratio = phase(scale) / phase(1.0);
             assert!(

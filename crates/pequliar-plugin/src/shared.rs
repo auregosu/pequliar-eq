@@ -20,12 +20,17 @@ use crate::{choices::Sound, params::BAND_COUNT, reaper::Routing};
 /// Must be a power of two, and hold the largest spectrum window.
 const TAP_LENGTH: usize = 16_384;
 
-/// A request to listen to a range ends after this many samples, unless the
-/// interface repeats it. Otherwise a window that is hidden or stuck could leave
-/// the sound filtered.
-const LISTEN_TIMEOUT: u32 = 24_000;
+/// After this many samples without a sign of life, the window counts as closed. It
+/// could also be hidden or stuck.
+const TIMEOUT: u32 = 24_000;
 
 pub struct Shared {
+    /// The window gives a sign of life for every frame that it draws. Nobody needs what
+    /// is only there to be seen while it is closed.
+    pub window: Heartbeat,
+    /// Whether to measure the loudness even then, because the user wants to know that of
+    /// the whole track.
+    measures_always: AtomicBool,
     pub input: Tap,
     pub output: Tap,
     /// The sound of another track that the user looks at.
@@ -56,6 +61,8 @@ pub struct Shared {
 impl Default for Shared {
     fn default() -> Self {
         let shared = Self {
+            window: Heartbeat::default(),
+            measures_always: AtomicBool::new(false),
             input: Tap::default(),
             output: Tap::default(),
             auxiliary: Tap::default(),
@@ -131,7 +138,7 @@ impl Shared {
     }
 
     pub fn take_version_copied(&self) -> bool {
-        self.version_copied.swap(false, Ordering::AcqRel)
+        take(&self.version_copied)
     }
 
     pub fn set_auto_gain(&self, gain_db: Option<f64>) {
@@ -145,14 +152,27 @@ impl Shared {
         (!value.is_nan()).then_some(value)
     }
 
-    pub fn add_peak(&self, frame: [f32; 2]) {
-        for (peak, sample) in self.peaks.iter().zip(frame) {
-            peak.fetch_max(sample.abs(), Ordering::Relaxed);
+    /// Takes note of the loudest of some samples in each channel.
+    pub fn add_peaks(&self, peaks: [f32; 2]) {
+        for (shared, peak) in self.peaks.iter().zip(peaks) {
+            // Looking is much faster than changing it.
+            if peak > shared.load(Ordering::Relaxed) {
+                shared.fetch_max(peak, Ordering::Relaxed);
+            }
         }
     }
 
     pub fn take_peaks(&self) -> [f32; 2] {
         [0, 1].map(|channel| self.peaks[channel].swap(0.0, Ordering::Relaxed))
+    }
+
+    /// Whether to measure the loudness even while the window is closed.
+    pub fn measure_always(&self, wanted: bool) {
+        self.measures_always.store(wanted, Ordering::Relaxed);
+    }
+
+    pub fn measures_always(&self) -> bool {
+        self.measures_always.load(Ordering::Relaxed)
     }
 
     pub fn set_readings(&self, readings: &Readings) {
@@ -189,8 +209,14 @@ impl Shared {
 
     /// Whether someone asked since the last call.
     pub fn take_restart_integrated(&self) -> bool {
-        self.restart_integrated.swap(false, Ordering::Relaxed)
+        take(&self.restart_integrated)
     }
+}
+
+/// Whether this was true. Afterwards it is false.
+fn take(flag: &AtomicBool) -> bool {
+    // Looking is much faster than changing it.
+    flag.load(Ordering::Relaxed) && flag.swap(false, Ordering::AcqRel)
 }
 
 /// Nothing that we lock can be left half-changed, so a panic elsewhere is harmless.
@@ -267,8 +293,9 @@ pub struct ListenRequest {
     /// The [`ListenSource`]. If this comes a moment later than the range, nobody hears
     /// it, because both change softly.
     source: AtomicUsize,
-    /// How many samples ago the interface last asked.
-    age: AtomicU32,
+    /// A request ends by itself if the interface doesn't repeat it. Otherwise a window
+    /// that is hidden or stuck could leave the sound filtered.
+    repeated: Heartbeat,
 }
 
 impl ListenRequest {
@@ -281,7 +308,12 @@ impl ListenRequest {
             bits(range.low) << 32 | bits(range.high)
         });
         self.range.store(range, Ordering::Relaxed);
-        self.age.store(0, Ordering::Relaxed);
+        self.repeated.beat();
+    }
+
+    /// Whether there is one, even if it is about to end.
+    pub fn is_set(&self) -> bool {
+        self.range.load(Ordering::Relaxed) != 0
     }
 
     /// Only the audio thread may call this. `samples` is the time since the
@@ -291,7 +323,7 @@ impl ListenRequest {
         if range == 0 {
             return None;
         }
-        if self.age.fetch_add(samples, Ordering::Relaxed) > LISTEN_TIMEOUT {
+        if !self.repeated.is_alive(samples) {
             self.range.store(0, Ordering::Relaxed);
             return None;
         }
@@ -306,10 +338,40 @@ impl ListenRequest {
     }
 }
 
+/// Tells the audio thread that something is still there.
+pub struct Heartbeat {
+    /// How many samples ago the last sign of life was.
+    age: AtomicU32,
+}
+
+impl Default for Heartbeat {
+    fn default() -> Self {
+        Self {
+            age: AtomicU32::new(TIMEOUT + 1),
+        }
+    }
+}
+
+impl Heartbeat {
+    /// The interface calls this again and again.
+    pub fn beat(&self) {
+        self.age.store(0, Ordering::Relaxed);
+    }
+
+    /// Only the audio thread may call this. `samples` is the time since the last call.
+    pub fn is_alive(&self, samples: u32) -> bool {
+        // This stops counting in the end, so that it never starts again at zero.
+        self.age.load(Ordering::Relaxed) <= TIMEOUT
+            && self.age.fetch_add(samples, Ordering::Relaxed) <= TIMEOUT
+    }
+}
+
 /// Remembers the most recent samples at one point in the signal.
 pub struct Tap {
     channels: [Box<[AtomicF32]>; 2],
     written: AtomicUsize,
+    /// Everything that was written before this has nothing to do with now.
+    start: AtomicUsize,
 }
 
 impl Default for Tap {
@@ -318,19 +380,30 @@ impl Default for Tap {
         Self {
             channels: [channel(), channel()],
             written: AtomicUsize::new(0),
+            start: AtomicUsize::new(0),
         }
     }
 }
 
 impl Tap {
     /// Only the audio thread may call this.
-    pub fn push(&self, frame: [f32; 2]) {
+    pub fn push(&self, frames: &[[f64; 2]]) {
         let written = self.written.load(Ordering::Relaxed);
-        for (channel, sample) in self.channels.iter().zip(frame) {
-            channel[written % TAP_LENGTH].store(sample, Ordering::Relaxed);
+        for (offset, frame) in frames.iter().enumerate() {
+            let position = written.wrapping_add(offset) % TAP_LENGTH;
+            for (channel, sample) in self.channels.iter().zip(frame) {
+                channel[position].store(*sample as f32, Ordering::Relaxed);
+            }
         }
         self.written
-            .store(written.wrapping_add(1), Ordering::Release);
+            .store(written.wrapping_add(frames.len()), Ordering::Release);
+    }
+
+    /// The audio thread calls this instead of [`Self::push`] while nobody needs the
+    /// sound. What comes next doesn't belong to what came before.
+    pub fn interrupt(&self) {
+        let written = self.written.load(Ordering::Relaxed);
+        self.start.store(written, Ordering::Release);
     }
 
     /// How many samples there have been. This starts again at zero after a very long
@@ -345,9 +418,14 @@ impl Tap {
         self.written().wrapping_sub(start) >= TAP_LENGTH
     }
 
-    /// Copies the latest samples of one channel, oldest first.
+    /// Copies the latest samples of one channel, oldest first. There is silence before
+    /// the first one.
     pub fn read(&self, channel: usize, samples: &mut [f32]) {
         let written = self.written.load(Ordering::Acquire);
+        let length = written.wrapping_sub(self.start.load(Ordering::Acquire));
+        let silent = samples.len() - length.min(samples.len());
+        let (silent, samples) = samples.split_at_mut(silent);
+        silent.fill(0.0);
         let start = written.wrapping_sub(samples.len());
         for (offset, sample) in samples.iter_mut().enumerate() {
             let position = start.wrapping_add(offset) % TAP_LENGTH;
@@ -419,10 +497,10 @@ mod tests {
     fn a_forgotten_request_ends_by_itself() {
         let request = ListenRequest::default();
         request.set(Some(LISTEN));
-        assert_eq!(request.get(LISTEN_TIMEOUT), Some(LISTEN));
+        assert_eq!(request.get(TIMEOUT), Some(LISTEN));
         // Asking again keeps it going.
         request.set(Some(LISTEN));
-        assert_eq!(request.get(LISTEN_TIMEOUT + 1), Some(LISTEN));
+        assert_eq!(request.get(TIMEOUT + 1), Some(LISTEN));
         assert_eq!(request.get(1), None);
         assert_eq!(request.get(1), None);
     }
@@ -430,13 +508,41 @@ mod tests {
     #[test]
     fn a_tap_knows_when_it_is_full_of_new_samples() {
         let tap = Tap::default();
-        tap.push([1.0; 2]);
+        tap.push(&[[1.0; 2]]);
         let start = tap.written();
-        for _ in 1..TAP_LENGTH {
-            tap.push([0.0; 2]);
-        }
+        tap.push(&[[0.0; 2]; TAP_LENGTH - 1]);
         assert!(!tap.is_new_since(start));
-        tap.push([0.0; 2]);
+        tap.push(&[[0.0; 2]]);
         assert!(tap.is_new_since(start));
+    }
+
+    #[test]
+    fn a_tap_gives_silence_for_the_time_before_a_pause() {
+        let tap = Tap::default();
+        let read = || {
+            let mut samples = [9.0; 4];
+            tap.read(1, &mut samples);
+            samples
+        };
+        assert_eq!(read(), [0.0; 4]);
+        tap.push(&[[0.0, 1.0]; 100]);
+        assert_eq!(read(), [1.0; 4]);
+        tap.interrupt();
+        assert_eq!(read(), [0.0; 4]);
+        tap.push(&[[0.0, 2.0], [0.0, 3.0]]);
+        assert_eq!(read(), [0.0, 0.0, 2.0, 3.0]);
+        tap.push(&[[0.0, 4.0]; TAP_LENGTH]);
+        assert_eq!(read(), [4.0; 4]);
+    }
+
+    #[test]
+    fn a_heart_that_stopped_does_not_start_by_itself() {
+        let heart = Heartbeat::default();
+        assert!(!heart.is_alive(16));
+        heart.beat();
+        assert!(heart.is_alive(TIMEOUT + 1));
+        for _ in 0..3 {
+            assert!(!heart.is_alive(u32::MAX));
+        }
     }
 }

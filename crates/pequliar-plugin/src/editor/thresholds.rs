@@ -14,7 +14,7 @@ use egui::{
 use super::{
     controls::{Quantity, WHEEL_PAUSE, speed, typed_number, wheel_clicks},
     edit::Setter,
-    theme,
+    skin::colors,
 };
 use crate::params::{BandParams, MAX_THRESHOLD, MIN_THRESHOLD};
 
@@ -235,7 +235,7 @@ fn draw(
 ) {
     let painter = ui.painter();
     let bar = area.shrink2(vec2(0.0, area.height() / 2.0 - 2.5));
-    painter.rect_filled(bar, 2.5, theme::GRAPH);
+    painter.rect_filled(bar, 2.5, colors().graph);
     // Automatic thresholds are nowhere while nothing can be heard.
     if !ui.is_enabled() || (is_auto && now.is_none()) {
         return;
@@ -250,9 +250,9 @@ fn draw(
     }
     for (at, own) in [(low, Part::Low), (high, Part::High)] {
         let color = match part {
-            Some(part) if part == own || part == Part::Both => theme::CURVE,
-            _ if is_auto => theme::DIM,
-            _ => theme::TEXT,
+            Some(part) if part == own || part == Part::Both => colors().accent,
+            _ if is_auto => colors().text_dim,
+            _ => colors().text,
         };
         let size = vec2(HANDLE_WIDTH, area.height() + 1.0);
         let handle = Rect::from_center_size(pos2(at, area.center().y), size);
@@ -276,9 +276,9 @@ pub fn numbers(
         let area = Rect::from_min_max(pos2(area.right() - 32.0, area.top()), area.max);
         let response = ui.interact(area, ui.scope_id().with("auto"), Sense::click());
         let color = match (ui.is_enabled(), response.hovered()) {
-            (false, _) => theme::GRID_CENTER,
-            (true, false) => theme::TEXT,
-            (true, true) => theme::CURVE,
+            (false, _) => colors().border,
+            (true, false) => colors().text,
+            (true, true) => colors().accent,
         };
         let font = FontId::proportional(12.5);
         let painter = ui.painter();
@@ -304,7 +304,13 @@ pub fn numbers(
     let word = |right: f32, text: &str| {
         let at = pos2(right, area.center().y);
         let painter = ui.painter();
-        painter.text(at, Align2::RIGHT_CENTER, text, font.clone(), theme::DIM);
+        painter.text(
+            at,
+            Align2::RIGHT_CENTER,
+            text,
+            font.clone(),
+            colors().text_dim,
+        );
     };
     word(area.right(), "dB");
     word(area.right() - 16.0 - NUMBER_WIDTH, "to");

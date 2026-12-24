@@ -22,6 +22,8 @@ pub struct UiState {
     /// How far the graph reaches up and down, in dB.
     pub gain_range: f32,
     pub analyzer: AnalyzerSettings,
+    /// Whether to draw what all bands together do to the phase.
+    pub show_phase: bool,
     pub meter: Mode,
     pub show_meter: bool,
     /// Which of the two versions, A or B, is playing.
@@ -61,6 +63,13 @@ pub struct ChosenRate {
     pub project_rate: f32,
 }
 
+impl UiState {
+    /// Whether the meter has to listen even while the window is closed.
+    pub fn needs_whole_track(&self) -> bool {
+        self.meter == Mode::Integrated
+    }
+}
+
 impl AnalyzerSettings {
     /// The sample rate that the graph is for. It reaches up to half of this, in
     /// Hz, because audio with this rate can't hold higher frequencies.
@@ -93,6 +102,7 @@ impl Default for UiState {
             size: DEFAULT_SIZE,
             gain_range: 12.0,
             analyzer: Default::default(),
+            show_phase: false,
             meter: Default::default(),
             show_meter: true,
             b_is_active: false,

@@ -97,13 +97,15 @@ impl Listener {
         }
     }
 
-    /// Replaces the output with what the user listens to.
-    #[inline]
-    pub fn process(&mut self, input: [f64; 2], output: &mut [f64; 2]) {
-        let heard = self.mask.process(self.band.process(input));
-        let amount = self.amount.next();
-        for (output, heard) in output.iter_mut().zip(heard) {
-            *output += (heard - *output) * amount;
+    /// Replaces the output with the part of `sound` that the user listens to.
+    pub fn process(&mut self, sound: &mut [[f64; 2]], output: &mut [[f64; 2]]) {
+        self.band.process(sound);
+        self.mask.process(sound);
+        for (output, heard) in output.iter_mut().zip(sound) {
+            let amount = self.amount.next();
+            for (output, heard) in output.iter_mut().zip(heard) {
+                *output += (*heard - *output) * amount;
+            }
         }
     }
 }
@@ -117,7 +119,7 @@ mod tests {
     use super::*;
 
     const SAMPLE_RATE: f64 = 48_000.0;
-    const BLOCK: u32 = 16;
+    const BLOCK: usize = 16;
 
     fn bell(frequency: f64, gain_db: f64) -> BandSettings {
         let filter = FilterSettings {
@@ -134,20 +136,19 @@ mod tests {
     /// Plays a sine of 1 kHz for half a second. Returns the output.
     fn play(
         listener: &mut Listener,
-        start: u32,
+        start: usize,
         range: FrequencyRange,
         band: Option<(usize, BandSettings)>,
     ) -> Vec<f64> {
         let mut heard = Vec::new();
-        for n in start..start + 24_000 {
-            if n % BLOCK == 0 {
-                listener.follow(Some(range), band, SAMPLE_RATE, BLOCK);
-            }
-            let input = [(TAU * 1_000.0 * f64::from(n) / SAMPLE_RATE).sin(); 2];
+        for start in (start..start + 24_000).step_by(BLOCK) {
+            listener.follow(Some(range), band, SAMPLE_RATE, BLOCK as u32);
+            let sine = |n| (TAU * 1_000.0 * n as f64 / SAMPLE_RATE).sin();
+            let mut sound: [_; BLOCK] = std::array::from_fn(|n| [sine(start + n); 2]);
             // The normal output doesn't matter once the user listens.
-            let mut output = [0.0; 2];
-            listener.process(input, &mut output);
-            heard.push(output[0]);
+            let mut output = [[0.0; 2]; BLOCK];
+            listener.process(&mut sound, &mut output);
+            heard.extend(output.map(|[left, _]| left));
         }
         heard
     }

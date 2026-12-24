@@ -19,7 +19,7 @@ use realfft::{RealFftPlanner, RealToComplex, num_complex::Complex};
 use crate::{
     band::{BandSettings, Placement},
     biquad::half_sine,
-    meter::{Weighting, loudness},
+    meter::{Weighting, loudness, power},
 };
 
 /// How much of the past counts, in seconds. With less, the gain would move along
@@ -33,6 +33,9 @@ const MOST: f64 = 36.0;
 /// After a change of the dynamics, what was measured before counts only as much
 /// as this many new measurements.
 const KEPT_MEASUREMENTS: u32 = 4;
+
+/// The sound is copied in pieces of at most this many samples.
+const CHUNK: usize = 64;
 
 /// Neighboring frequencies are added up in groups that are this wide, in octaves.
 const GROUP_WIDTH: f64 = 1.0 / 24.0;
@@ -279,9 +282,8 @@ impl AutoGain {
         self.measured.is_on && self.measured.is_borrowed
     }
 
-    /// Compares one sample before and after the bands.
-    #[inline]
-    pub fn measure(&mut self, before: [f64; 2], after: [f64; 2]) {
+    /// Compares some samples before and after the bands.
+    pub fn measure(&mut self, before: &[[f64; 2]], after: &[[f64; 2]]) {
         if self.measured.is_on {
             self.measured.add(before, after);
         }
@@ -427,11 +429,21 @@ impl Measured {
         }
     }
 
-    #[inline]
-    fn add(&mut self, before: [f64; 2], after: [f64; 2]) {
-        self.sum_before += self.before.power(before);
-        self.sum_after += self.after.power(after);
-        self.samples += 1;
+    fn add(&mut self, before: &[[f64; 2]], after: &[[f64; 2]]) {
+        let sum = |weighting: &mut Weighting, frames: &[[f64; 2]]| {
+            let mut weighted = [[0.0; 2]; CHUNK];
+            let weighted = &mut weighted[..frames.len()];
+            weighted.copy_from_slice(frames);
+            weighting.process(weighted);
+            weighted.iter().copied().map(power).sum::<f64>()
+        };
+        for before in before.chunks(CHUNK) {
+            self.sum_before += sum(&mut self.before, before);
+        }
+        for after in after.chunks(CHUNK) {
+            self.sum_after += sum(&mut self.after, after);
+        }
+        self.samples += before.len() as u32;
     }
 
     fn start_over(&mut self) {

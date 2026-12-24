@@ -3,10 +3,16 @@
 
 //! The bottom of the window: what the spectrum shows, and the output.
 
-use egui::{Align, Layout, RichText, Ui};
+use egui::{Align, Layout, Ui};
 use nice_plug::context::gui::GuiContext;
 
-use super::{App, controls::toggle, spectrum::Source, state::UiState, theme};
+use super::{
+    App,
+    controls::{pressed_button, toggle},
+    icons::{self, Icon, icon_switch},
+    spectrum::Source,
+    state::UiState,
+};
 use crate::choices::Sound;
 
 impl App {
@@ -19,14 +25,19 @@ impl App {
         (source, auxiliary): (Source, &[Sound]),
         host: &GuiContext,
     ) {
-        ui.label(RichText::new("Spectrum").color(theme::DIM));
+        icons::label(ui, Icon::Spectrum, "The spectrum of the sound");
         self.source_menu(ui, &mut state.analyzer, source, auxiliary);
-        ui.toggle_value(&mut self.freeze, "Freeze");
+        icon_switch(ui, &mut self.freeze, Icon::Freeze, "Freeze the spectrum");
+        let phase = pressed_button(ui, state.show_phase, Icon::Phase, "Phase");
+        if phase.clicked() {
+            state.show_phase = !state.show_phase;
+        }
+        phase.on_hover_text("How far the bands turn the phase of each frequency");
 
         let set = &mut self.editing.setter(host);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(14.0); // The resize corner
-            toggle(ui, set, &[&self.params.bypass], "Bypass");
+            toggle(ui, set, &[&self.params.bypass], Icon::Power, "Bypass");
             self.output.show(ui, set, &self.params, &self.shared);
         });
     }
