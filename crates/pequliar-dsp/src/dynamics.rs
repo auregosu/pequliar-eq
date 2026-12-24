@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Aureliusz Litwin
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//! Lets the gain of a band follow the sound.
+
 use crate::{
     band::{Band, Placement},
     filter::Slope,
@@ -43,7 +45,7 @@ pub struct DynamicsSettings {
     /// long loud passage than after a short peak.
     pub release: Option<f64>,
     /// Only these frequencies count.
-    pub trigger: FrequencyRange,
+    pub detector: FrequencyRange,
     /// Only this part of the stereo signal counts.
     pub placement: Placement,
 }
@@ -112,7 +114,7 @@ impl Dynamics {
     /// per call.
     pub fn process(&mut self, settings: &DynamicsSettings, frames: &[[f64; 2]]) -> f64 {
         let seconds = frames.len() as f64 / self.sample_rate;
-        let period = 1.0 / center(&settings.trigger);
+        let period = 1.0 / center(&settings.detector);
         self.measure(settings, frames, period);
         let level = self.level_db();
         self.average.add(level, seconds);
@@ -128,13 +130,13 @@ impl Dynamics {
     }
 
     fn measure(&mut self, settings: &DynamicsSettings, frames: &[[f64; 2]], period: f64) {
-        if self.filtered != Some(settings.trigger) {
-            let filter = settings.trigger.filter(self.sample_rate, Slope::Db24);
+        if self.filtered != Some(settings.detector) {
+            let filter = settings.detector.filter(self.sample_rate, Slope::Db24);
             let cascade = filter
                 .map(|filter| filter.design(self.sample_rate))
                 .unwrap_or_default();
             self.filter.set_filter(cascade, Placement::Stereo, true);
-            self.filtered = Some(settings.trigger);
+            self.filtered = Some(settings.detector);
         }
         // Averaging over about one wave gives a steady level for a steady tone.
         let share = share(1.0 / self.sample_rate, period.clamp(0.0005, 0.025));

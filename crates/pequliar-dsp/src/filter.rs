@@ -1,12 +1,14 @@
 // Copyright (C) 2026 Aureliusz Litwin
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//! All shapes of filters, described the way a user thinks about them.
+
 use std::f64::consts::TAU;
 
 use crate::{
     analog::{self, Section},
     biquad::{Coefficients, half_sine},
-    matched, scaled,
+    db_to_gain, matched, scaled,
 };
 
 /// The most biquads that one filter can need.
@@ -128,7 +130,7 @@ impl FilterSettings {
         }
         let frequency = self.frequency.min(sample_rate * 0.49);
         let center = TAU * frequency / sample_rate;
-        let gain = 10f64.powf(self.gain_db * self.scale / 20.0);
+        let gain = db_to_gain(self.gain_db * self.scale);
         let q = self.q;
         // Every pole gives 6 dB per octave on one side.
         let order = self.slope.db_per_octave() / 6;

@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Aureliusz Litwin
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//! Runs a filter on stereo audio.
+
 use crate::{
     biquad::Biquad,
     filter::{Cascade, FilterSettings, MAX_SECTIONS},

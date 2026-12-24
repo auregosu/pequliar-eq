@@ -3,7 +3,7 @@
 
 //! Runs the bands on the audio, following the parameters.
 
-use pequliar_dsp::{Meter, MovedBand, Placement};
+use pequliar_dsp::{Meter, MovedBand, Placement, db_to_gain};
 
 use crate::{
     auto_gain::{AllDynamics, Leveler, Wanted},
@@ -13,7 +13,7 @@ use crate::{
     params::{AUXILIARY_COUNT, BAND_COUNT, EqParams},
     ramp::Ramp,
     runner::Runner,
-    shared::{Shared, Source},
+    shared::{Listen, ListenSource, Shared},
 };
 
 /// How often moving parameters are looked at, in samples. Working out a filter
@@ -165,21 +165,12 @@ impl Engine {
             follower.show(activity);
         }
         self.advance_switch();
-
-        let wanted = shared.listen.get(samples);
-        // A bypassed EQ changes nothing, so then there is only the range.
-        let band = match wanted.map(|wanted| wanted.source) {
-            Some(Source::Band(index)) if !params.bypass.value() => {
-                self.bands[index].map(|band| (index, band.now()))
-            }
+        let listen = shared.listen.get(samples);
+        self.follow_listener(params, listen, samples);
+        let detector = match listen.map(|listen| listen.source) {
+            Some(ListenSource::Detector(index)) => Some(&params.bands[index]),
             _ => None,
         };
-        let trigger = match wanted.map(|wanted| wanted.source) {
-            Some(Source::Trigger(index)) => Some(&params.bands[index]),
-            _ => None,
-        };
-        let range = wanted.map(|wanted| wanted.range);
-        self.listener.follow(range, band, self.sample_rate, samples);
 
         if shared.take_restart_integrated() {
             self.meter.restart_integrated();
@@ -191,8 +182,7 @@ impl Engine {
             let now = Moment {
                 input: *frame,
                 wet: *frame,
-                gain: 10f64.powf(f64::from(params.output_gain.smoothed.next()) / 20.0)
-                    * self.polarity.next(),
+                gain: db_to_gain(params.output_gain.smoothed.next().into()) * self.polarity.next(),
                 amount: self.wet.next(),
                 auto_gain: Some(auto_gain),
             };
@@ -217,13 +207,11 @@ impl Engine {
             }
             let is_listening = !self.listener.is_idle();
             if is_listening {
-                let source = match trigger {
+                let source = match detector {
                     Some(band) => {
                         let sound = band.dynamics.sound.value();
-                        only(
-                            band.trigger_placement(),
-                            sound.pick(input, at(auxiliary, n)),
-                        )
+                        let sound = sound.pick(input, at(auxiliary, n));
+                        only(band.detected_placement(), sound)
                     }
                     None => input,
                 };
@@ -288,6 +276,21 @@ impl Engine {
             });
             all_dynamics[index] = dynamics;
         }
+        self.apply_bands();
+        self.level(params, shared, &all_dynamics, frames.len());
+
+        let step = self.ramp_step();
+        self.wet.set_target(f64::from(!params.bypass.value()), step);
+        let polarity = if params.invert_phase.value() {
+            -1.0
+        } else {
+            1.0
+        };
+        self.polarity.set_target(polarity, 2.0 * step);
+    }
+
+    /// Passes `bands` on to what runs them.
+    fn apply_bands(&mut self) {
         match &mut self.linear {
             Some(linear) => linear.set_bands(self.bands.iter().flatten().copied()),
             None => {
@@ -296,16 +299,18 @@ impl Engine {
                 }
             }
         }
-        self.level(params, shared, &all_dynamics, frames.len());
+    }
 
-        let step = 1.0 / (RAMP_TIME * self.sample_rate);
-        self.wet.set_target(f64::from(!params.bypass.value()), step);
-        let polarity = if params.invert_phase.value() {
-            -1.0
-        } else {
-            1.0
+    fn follow_listener(&mut self, params: &EqParams, listen: Option<Listen>, samples: u32) {
+        let band = match listen.map(|listen| listen.source) {
+            // A bypassed EQ changes nothing, so then there is only the range.
+            Some(ListenSource::Band(index)) if !params.bypass.value() => {
+                self.bands[index].map(|band| (index, band.now()))
+            }
+            _ => None,
         };
-        self.polarity.set_target(polarity, 2.0 * step);
+        let range = listen.map(|listen| listen.range);
+        self.listener.follow(range, band, self.sample_rate, samples);
     }
 
     /// Lets the auto gain follow the bands.
@@ -344,8 +349,13 @@ impl Engine {
             self.switch.silence = self.latency() as usize;
         }
         let should_play = !self.is_switching() && self.switch.silence == 0;
-        let step = 1.0 / (RAMP_TIME * self.sample_rate);
+        let step = self.ramp_step();
         self.switch.volume.set_target(f64::from(should_play), step);
+    }
+
+    /// How far a [`Ramp`] from 0 to 1 moves per sample.
+    fn ramp_step(&self) -> f64 {
+        1.0 / (RAMP_TIME * self.sample_rate)
     }
 
     /// Changes to the new way, if there is one, and lets it start without any
@@ -354,17 +364,10 @@ impl Engine {
         if let Some(next) = self.switch.next.take() {
             self.switch.old = std::mem::replace(&mut self.linear, next);
         }
+        self.apply_bands();
         match &mut self.linear {
-            Some(linear) => {
-                linear.set_bands(self.bands.iter().flatten().copied());
-                linear.reset();
-            }
-            None => {
-                for (runner, band) in self.runners.iter_mut().zip(self.bands) {
-                    runner.follow(band.map(|band| band.now()), self.sample_rate);
-                    runner.reset();
-                }
-            }
+            Some(linear) => linear.reset(),
+            None => self.runners.iter_mut().for_each(Runner::reset),
         }
     }
 }
@@ -406,8 +409,9 @@ mod tests {
     use nice_plug::params::{InternalParamMut, Params};
 
     use super::*;
-    use crate::params::{
-        DetectorRange, DynamicsParams, FilterLength, Phase, PlacementChoice, ShapeChoice, Sound,
+    use crate::{
+        choices::{DetectorRange, FilterLength, Phase, PlacementChoice, ShapeChoice, Sound},
+        params::DynamicsParams,
     };
 
     const SAMPLE_RATE: f64 = 48_000.0;

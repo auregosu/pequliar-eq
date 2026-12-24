@@ -8,17 +8,14 @@
 //! worst case a picture mixes samples from two moments, which nobody can see.
 
 use std::sync::{
-    Mutex, MutexGuard,
+    Mutex, MutexGuard, PoisonError,
     atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
 };
 
 use nice_plug::prelude::{AtomicF32, Enum};
 use pequliar_dsp::{FrequencyRange, Readings};
 
-use crate::{
-    params::{BAND_COUNT, Sound},
-    reaper::Routing,
-};
+use crate::{choices::Sound, params::BAND_COUNT, reaper::Routing};
 
 /// Must be a power of two, and hold the largest spectrum window.
 const TAP_LENGTH: usize = 16_384;
@@ -105,9 +102,7 @@ impl Shared {
 
     /// `None` if this isn't REAPER.
     pub fn routing(&self) -> MutexGuard<'_, Option<Routing>> {
-        self.routing
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        lock(&self.routing)
     }
 
     /// Chooses what [`Self::auxiliary`] gets.
@@ -198,6 +193,11 @@ impl Shared {
     }
 }
 
+/// Nothing that we lock can be left half-changed, so a panic elsewhere is harmless.
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// What the dynamics of a band are doing now, in dB.
 #[derive(Default)]
 pub struct Activity {
@@ -227,25 +227,25 @@ impl Activity {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Listen {
     pub range: FrequencyRange,
-    pub source: Source,
+    pub source: ListenSource,
 }
 
 /// Where the sound comes from that the user listens to.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Source {
+pub enum ListenSource {
     Input,
     /// The input after the band with this index.
     Band(usize),
     /// What the dynamics of this band react to.
-    Trigger(usize),
+    Detector(usize),
 }
 
-impl Source {
+impl ListenSource {
     fn to_number(self) -> usize {
         match self {
             Self::Input => 0,
             Self::Band(index) => 1 + index,
-            Self::Trigger(index) => 1 + BAND_COUNT + index,
+            Self::Detector(index) => 1 + BAND_COUNT + index,
         }
     }
 
@@ -253,7 +253,7 @@ impl Source {
         match number {
             0 => Self::Input,
             1..=BAND_COUNT => Self::Band(number - 1),
-            _ => Self::Trigger(number - 1 - BAND_COUNT),
+            _ => Self::Detector(number - 1 - BAND_COUNT),
         }
     }
 }
@@ -264,7 +264,7 @@ pub struct ListenRequest {
     /// Both ends as `f32` bits, in one number so that they always belong
     /// together. Zero means that the user wants to hear the normal output.
     range: AtomicU64,
-    /// The [`Source`]. If this comes a moment later than the range, nobody hears
+    /// The [`ListenSource`]. If this comes a moment later than the range, nobody hears
     /// it, because both change softly.
     source: AtomicUsize,
     /// How many samples ago the interface last asked.
@@ -301,7 +301,7 @@ impl ListenRequest {
                 low: frequency(range >> 32),
                 high: frequency(range),
             },
-            source: Source::from_number(self.source.load(Ordering::Relaxed)),
+            source: ListenSource::from_number(self.source.load(Ordering::Relaxed)),
         })
     }
 }
@@ -365,7 +365,7 @@ mod tests {
             low: 500.0,
             high: f64::INFINITY,
         },
-        source: Source::Band(0),
+        source: ListenSource::Band(0),
     };
 
     #[test]
@@ -402,7 +402,11 @@ mod tests {
         request.set(Some(LISTEN));
         assert_eq!(request.get(16), Some(LISTEN));
         let last = BAND_COUNT - 1;
-        for source in [Source::Input, Source::Band(last), Source::Trigger(0)] {
+        for source in [
+            ListenSource::Input,
+            ListenSource::Band(last),
+            ListenSource::Detector(0),
+        ] {
             let listen = Listen { source, ..LISTEN };
             request.set(Some(listen));
             assert_eq!(request.get(16), Some(listen));

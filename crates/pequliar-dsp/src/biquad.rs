@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Aureliusz Litwin
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//! The small filter that all others are made of.
+
 use std::f64::consts::TAU;
 
 /// The five numbers that decide what a biquad filter does.

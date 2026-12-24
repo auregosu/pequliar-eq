@@ -3,19 +3,19 @@
 
 //! Everything the DAW can automate and save.
 
-use std::{
-    ops::RangeInclusive,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 use nice_plug::{plugin::ParamValue, prelude::*};
-use pequliar_dsp::{
-    Curve, DynamicsSettings, FilterSettings, FrequencyRange, Placement, Shape, Slope,
+use pequliar_dsp::{DynamicsSettings, FilterSettings, FrequencyRange, Placement, Shape};
+
+use crate::{
+    choices::{
+        CurveChoice, DetectorRange, FilterLength, Phase, PlacementChoice, ShapeChoice, SlopeChoice,
+        Sound,
+    },
+    editor::UiState,
+    linear::LONGEST_WITH_DYNAMICS,
 };
-
-use serde::{Deserialize, Serialize};
-
-use crate::{editor::UiState, linear::LONGEST_WITH_DYNAMICS};
 
 pub const BAND_COUNT: usize = 24;
 pub const MIN_FREQUENCY: f32 = 10.0;
@@ -24,7 +24,7 @@ pub const MAX_FREQUENCY: f32 = 20_000.0;
 pub const MAX_GAIN: f32 = 30.0;
 
 /// In percent.
-pub const MAX_SCALE: f32 = 200.0;
+const MAX_SCALE: f32 = 200.0;
 
 /// How many stereo sounds from other tracks the plugin can take.
 pub const AUXILIARY_COUNT: usize = 1;
@@ -33,13 +33,12 @@ pub const MIN_THRESHOLD: f32 = -80.0;
 pub const MAX_THRESHOLD: f32 = 0.0;
 // The attack and release choose a time by themselves at the top of their range.
 /// In milliseconds.
-pub const AUTO_ATTACK: f32 = 250.0;
+const AUTO_ATTACK: f32 = 250.0;
 /// In milliseconds.
-pub const AUTO_RELEASE: f32 = 2_500.0;
+const AUTO_RELEASE: f32 = 2_500.0;
 
-// Saved projects and automation refer to parameters by id, and to choices such
-// as "bell" by theirs. Never change one that has been released. Some DAWs may
-// also count them, so new ones go at the end.
+// Saved projects and automation refer to parameters by id, so never change one that
+// has been released. Some DAWs may also count them, so new ones go at the end.
 
 #[derive(Params)]
 pub struct EqParams {
@@ -128,9 +127,9 @@ pub struct DynamicsParams {
     #[id = "det_range"]
     pub detector_range: EnumParam<DetectorRange>,
     #[id = "trig_low"]
-    pub trigger_low: FloatParam,
+    pub detector_low: FloatParam,
     #[id = "trig_high"]
-    pub trigger_high: FloatParam,
+    pub detector_high: FloatParam,
 }
 
 impl Default for EqParams {
@@ -177,6 +176,12 @@ impl Default for EqParams {
 }
 
 impl EqParams {
+    /// The number of one of these bands, starting from 0.
+    pub fn index_of(&self, band: &BandParams) -> usize {
+        let is_same = |other: &BandParams| std::ptr::eq(other, band);
+        self.bands.iter().position(is_same).unwrap_or_default()
+    }
+
     /// The sounds from other tracks that dynamic bands react to.
     pub fn auxiliary_sounds(&self) -> Vec<Sound> {
         let mut sounds = Sound::AUXILIARY.to_vec();
@@ -291,13 +296,13 @@ impl BandParams {
     }
 
     /// The frequencies that the gain follows.
-    pub fn trigger(&self, filter: &FilterSettings) -> FrequencyRange {
+    pub fn detected_range(&self, filter: &FilterSettings) -> FrequencyRange {
         match self.dynamics.detector_range.value() {
             DetectorRange::Band => return filter.range(),
             DetectorRange::Full => return FrequencyRange::FULL,
             DetectorRange::Custom => {}
         }
-        let ends = [&self.dynamics.trigger_low, &self.dynamics.trigger_high];
+        let ends = [&self.dynamics.detector_low, &self.dynamics.detector_high];
         let [one, other] = ends.map(|end| f64::from(end.value()));
         FrequencyRange {
             low: one.min(other),
@@ -306,7 +311,7 @@ impl BandParams {
     }
 
     /// The part of the sound that the gain follows.
-    pub fn trigger_placement(&self) -> Placement {
+    pub fn detected_placement(&self) -> Placement {
         let sound = self.dynamics.sound.value();
         let is_full = self.dynamics.detector_range.value() == DetectorRange::Full;
         // One channel has no sides. And the full sound of another track means all
@@ -342,8 +347,8 @@ impl BandParams {
             curve: params.curve.value().into(),
             attack: unless_auto(&params.attack, AUTO_ATTACK).map(seconds),
             release: unless_auto(&params.release, AUTO_RELEASE).map(seconds),
-            trigger: self.trigger(filter),
-            placement: self.trigger_placement(),
+            detector: self.detected_range(filter),
+            placement: self.detected_placement(),
         })
     }
 
@@ -413,13 +418,11 @@ impl DynamicsParams {
             release: time(name("Release"), 5.0, AUTO_RELEASE),
             sound: EnumParam::new(name("Detector Sound"), Sound::Track),
             detector_range: EnumParam::new(name("Detector Range"), DetectorRange::Band),
-            trigger_low: frequency(name("Custom Range Low"), 500.0),
-            trigger_high: frequency(name("Custom Range High"), 2_000.0),
+            detector_low: frequency(name("Custom Range Low"), 500.0),
+            detector_high: frequency(name("Custom Range High"), 2_000.0),
         }
     }
-}
 
-impl DynamicsParams {
     /// Both thresholds, the lower one first. Automation could turn them around.
     pub fn thresholds(&self) -> [f32; 2] {
         let [one, other] = [self.min_threshold.value(), self.max_threshold.value()];
@@ -441,130 +444,6 @@ fn limit_range(gain: f32, range: f32) -> f32 {
     (gain + range).clamp(-MAX_GAIN, MAX_GAIN) - gain
 }
 
-/// How the bands are run.
-#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Phase {
-    #[id = "zero"]
-    #[name = "Zero Latency"]
-    ZeroLatency,
-    #[id = "linear"]
-    #[name = "Linear Phase"]
-    Linear,
-}
-
-/// How many samples the impulse response for linear phase has at 44.1 and 48
-/// kHz. It has more at higher rates.
-#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FilterLength {
-    #[id = "4096"]
-    #[name = "4096 samples"]
-    Samples4096,
-    #[id = "8192"]
-    #[name = "8192 samples"]
-    Samples8192,
-    #[id = "16384"]
-    #[name = "16384 samples"]
-    Samples16384,
-    #[id = "32768"]
-    #[name = "32768 samples"]
-    Samples32768,
-    #[id = "131072"]
-    #[name = "131072 samples"]
-    Samples131072,
-}
-
-impl FilterLength {
-    pub fn samples(self) -> usize {
-        match self {
-            Self::Samples4096 => 4_096,
-            Self::Samples8192 => 8_192,
-            Self::Samples16384 => 16_384,
-            Self::Samples32768 => 32_768,
-            Self::Samples131072 => 131_072,
-        }
-    }
-}
-
-/// The sound that the gain of a dynamic band follows. The channels are counted as
-/// in REAPER, where 1 and 2 are the track itself. The others can come from other
-/// tracks.
-#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Sound {
-    #[id = "track"]
-    #[name = "This Track"]
-    Track,
-    #[id = "3+4"]
-    #[name = "Channels 3+4"]
-    // These existed for a while. Without them, the window forgets everything.
-    #[serde(
-        alias = "Channels56",
-        alias = "Channel5",
-        alias = "Channel6",
-        alias = "Channels78",
-        alias = "Channel7",
-        alias = "Channel8"
-    )]
-    Channels34,
-    #[id = "3"]
-    #[name = "Channel 3"]
-    Channel3,
-    #[id = "4"]
-    #[name = "Channel 4"]
-    Channel4,
-}
-
-impl Sound {
-    /// Those that can come from other tracks.
-    pub const AUXILIARY: [Self; 3 * AUXILIARY_COUNT] =
-        [Self::Channels34, Self::Channel3, Self::Channel4];
-
-    pub fn channels(self) -> RangeInclusive<usize> {
-        match self {
-            Self::Track => 1..=2,
-            Self::Channels34 => 3..=4,
-            Self::Channel3 => 3..=3,
-            Self::Channel4 => 4..=4,
-        }
-    }
-
-    pub fn is_single(self) -> bool {
-        self.channels().count() == 1
-    }
-
-    /// Which auxiliary input of the plugin has it. `None` for the track itself.
-    pub fn auxiliary(self) -> Option<usize> {
-        ((self.channels().start() - 1) / 2).checked_sub(1)
-    }
-
-    /// Picks it from what all inputs play at one moment. A single channel counts
-    /// as two equal ones.
-    pub fn pick(self, track: [f64; 2], auxiliary: [[f64; 2]; AUXILIARY_COUNT]) -> [f64; 2] {
-        let frame = self.auxiliary().map_or(track, |input| auxiliary[input]);
-        if self.is_single() {
-            [frame[(self.channels().start() - 1) % 2]; 2]
-        } else {
-            frame
-        }
-    }
-}
-
-/// Which part of the sound the gain of a dynamic band follows.
-#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DetectorRange {
-    /// The frequencies that the band changes.
-    #[id = "band"]
-    #[name = "Band Range"]
-    Band,
-    /// Those between `trigger_low` and `trigger_high`.
-    #[id = "custom"]
-    #[name = "Custom Range"]
-    Custom,
-    /// All of them.
-    #[id = "full"]
-    #[name = "Full Range"]
-    Full,
-}
-
 /// Brings a saved project up to date before it is loaded.
 pub fn update_state(state: &mut PluginState) {
     for number in 1..=BAND_COUNT {
@@ -576,61 +455,6 @@ pub fn update_state(state: &mut PluginState) {
         }
     }
 }
-
-/// Defines a list of choices for the DAW that mirrors one from the DSP crate,
-/// which can't know about plugins.
-macro_rules! choices {
-    ($choice:ident => $dsp:ident { $($variant:ident: $id:literal, $name:literal;)+ }) => {
-        #[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum $choice {
-            $(#[id = $id] #[name = $name] $variant,)+
-        }
-
-        impl From<$choice> for $dsp {
-            fn from(choice: $choice) -> Self {
-                match choice {
-                    $($choice::$variant => Self::$variant,)+
-                }
-            }
-        }
-    };
-}
-
-choices!(ShapeChoice => Shape {
-    Bell: "bell", "Bell";
-    LowShelf: "low-shelf", "Low Shelf";
-    LowCut: "low-cut", "Low Cut";
-    HighShelf: "high-shelf", "High Shelf";
-    HighCut: "high-cut", "High Cut";
-    Notch: "notch", "Notch";
-    BandPass: "band-pass", "Band Pass";
-    TiltShelf: "tilt-shelf", "Tilt Shelf";
-    FlatTilt: "flat-tilt", "Flat Tilt";
-    AllPass: "all-pass", "All Pass";
-});
-
-choices!(SlopeChoice => Slope {
-    Db6: "6", "6 dB/oct";
-    Db12: "12", "12 dB/oct";
-    Db24: "24", "24 dB/oct";
-    Db36: "36", "36 dB/oct";
-    Db48: "48", "48 dB/oct";
-    Db72: "72", "72 dB/oct";
-    Db96: "96", "96 dB/oct";
-});
-
-choices!(PlacementChoice => Placement {
-    Stereo: "stereo", "Stereo";
-    Left: "left", "Left";
-    Right: "right", "Right";
-    Mid: "mid", "Mid";
-    Side: "side", "Side";
-});
-
-choices!(CurveChoice => Curve {
-    Linear: "linear", "Linear";
-    Smooth: "smooth", "Smooth";
-});
 
 fn frequencies() -> FloatRange {
     FloatRange::Skewed {
@@ -682,18 +506,6 @@ mod tests {
             assert_eq!(read_time(text, 250.0), Some(time), "{text}");
         }
         assert_eq!(read_time("fast", 250.0), None);
-    }
-
-    #[test]
-    fn a_sound_is_picked_by_its_channels() {
-        let auxiliary = [[3.0, 4.0]];
-        for index in 0..Sound::variants().len() {
-            let sound = Sound::from_index(index);
-            let picked = sound.pick([1.0, 2.0], auxiliary);
-            let ends = [*sound.channels().start(), *sound.channels().end()];
-            assert_eq!(picked, ends.map(|channel| channel as f64), "{sound:?}");
-        }
-        assert_eq!(Sound::variants().len(), 1 + Sound::AUXILIARY.len());
     }
 
     /// Automation in old projects may depend on it.

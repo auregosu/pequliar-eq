@@ -126,7 +126,7 @@ impl Selection {
         }
     }
 
-    pub fn zero_gain_button(&self, ui: &mut Ui, params: &EqParams, set: &mut Setter) {
+    fn zero_gain_button(&self, ui: &mut Ui, params: &EqParams, set: &mut Setter) {
         let bands = self.with_gain(params);
         let button = Button::new("Zero gain");
         if ui.add_enabled(!bands.is_empty(), button).clicked() {

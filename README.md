@@ -1,6 +1,6 @@
 # Pequliar EQ
 
-A parametric equalizer plugin in the CLAP format, written in Rust.
+A parametric equalizer plugin in the CLAP and VST3 formats, written in Rust.
 
 - Up to 24 bands with ten shapes and slopes from 6 to 96 dB per octave
 - Every band can work on the whole signal, or only on left, right, mid or side
@@ -18,18 +18,19 @@ A parametric equalizer plugin in the CLAP format, written in Rust.
 To add a band, double-click the graph. Drag a band to move it, scroll over it to
 change its Q, double-click it to turn it off, and right-click it for more. Drag
 over an empty space to select several bands and change them together. The
-settings of the selected bands appear in a panel below the diagram. Its knobs
-turn with the mouse or its wheel, and a click on a number lets you type a new one.
+settings of the selected bands appear in a panel over the lower part of the graph.
+Its knobs turn with the mouse or its wheel, and a click on a number lets you type a
+new one.
 
 ## Dynamic bands
 
 Click "DYNAMICS" on the right side of the panel to make the gain of a band follow
 the sound. The panel then also shows the settings below, and the gain knob gets a
 ring around it for the dynamic range. The gain moves by up to that much when the
-sound gets louder, and returns when it gets quieter. A range of -6 dB turns loud moments down like a
-compressor, and one of +6 dB turns them up. The range is also visible on the
-graph, where you can drag its end, and the yellow curve moves along with the
-sound. To make the band static again, click the X beside these settings.
+sound gets louder, and returns when it gets quieter. A range of -6 dB turns loud
+moments down like a compressor, and one of +6 dB turns them up. The range is also
+visible on the graph, where you can drag its end, and the yellow curve moves along
+with the sound. To make the band static again, click the X beside these settings.
 
 - **Threshold** has two handles. The gain starts to move at the lower level and has moved by the whole range at the upper one. The bar shows the level now. Drag the space between the handles to move both, and double-click for Auto, where they follow the average level.
 - **Linear** and **Smooth** are the ways to get from one threshold to the other. Linear moves the gain equally far for every dB. Smooth starts and stops gently.
@@ -37,13 +38,10 @@ sound. To make the band static again, click the X beside these settings.
 - **Detector** chooses what the band reacts to: this track or an auxiliary input (side chain), and which part of that sound: the band's own frequencies, a custom range or the full range. For a custom range, drag the two lines on the graph. The full range takes an auxiliary input as it is, in stereo even for a band that only works on one side.
 - **Listen** plays what the band reacts to while you hold it.
 
-To react to another track in REAPER, give the track of the EQ four channels, and
-send the other track to channels 3/4 of it. Then choose 3+4 under Detector >
-Auxiliary. The EQ can use the channels up to 8, so three stereo tracks fit.
-
 While a band reacts to another track, the spectrum menu at the bottom of the window
 has an entry for the two, such as "Kick + Bass". It shows the other track, and this
-one after the EQ.
+one after the EQ. In other DAWs and in the VST3, the other track is just called
+"Auxiliary".
 
 ## Output
 
@@ -69,9 +67,9 @@ Bands without a gain scale something else:
 
 Louder nearly always sounds better, which makes it hard to judge an EQ. Auto gain
 keeps the loudness (LUFS) the same, whatever the bands do. The number on its
-button in the Output menu is the gain that this takes. It depends on the sound, so it moves slowly
-when the music changes. The output gain comes on top. A and B each have their own
-auto gain, so you can turn it on in only one of them.
+button in the Output menu is the gain that this takes. It depends on the sound, so
+it moves slowly when the music changes. The output gain comes on top. A and B each
+have their own auto gain, so you can turn it on in only one of them.
 
 It is made for comparing. For a mix that should sound the same every time, turn it
 off in the end and set the output gain to that number.
@@ -83,7 +81,7 @@ window, avoids that, which helps when you mix a track with a copy of itself. In
 return, it delays the sound, which the DAW makes up for, and strong bands can be
 heard slightly before a sharp sound. A longer filter is more exact at low
 frequencies, but it delays the sound more. Dynamic bands need 16384 samples or
-less.
+less, or 32768 at 96 kHz.
 
 ## Hotkeys
 
@@ -91,33 +89,57 @@ less.
 - Hold Ctrl while you drag a band to change only its frequency or only its gain, depending on where you moved it first. You can press and release Ctrl at any time during the drag.
 - Hold Shift to hear only the frequencies in a range. Near a band, that is the range that the band changes, with only that band applied. Elsewhere, the mouse wheel makes the range wider or narrower.
 - Scroll over a band with Ctrl to change its dynamic range.
-- Ctrl+C and Ctrl+V copy the selected bands (works between different instances of the plugin).
+- Ctrl+C copies the selected bands, and Ctrl+V pastes them, also into another Pequliar EQ. This doesn't work between the CLAP and the VST3, or if the DAW runs every plugin in a process of its own.
+- Delete removes the selected bands.
 - Ctrl+Z undoes the last change, and Shift+Ctrl+Z redoes it. Click the window first, so that it gets the keys.
 
 # Installation
 
 On 64-bit Linux, unpack the latest release from GitHub, put `pequliar-eq.clap` in
-`~/.clap`, then restart your DAW. It needs glibc 2.36 or newer, which Debian 12
-and Ubuntu 24.04 have.
+`~/.clap` or the whole folder `pequliar-eq.vst3` in `~/.vst3`, then restart your
+DAW. It needs glibc 2.36 or newer, which Debian 12 and Ubuntu 24.04 have.
+
+Take the CLAP if your DAW supports both. In REAPER, only the CLAP can show the names
+of other tracks and follow the sample rate of the project.
+
+> [!WARNING]
+> Due to a current [bug](https://codeberg.org/RustAudio/nice-plug/issues/110) in [nice-plug](https://codeberg.org/RustAudio/nice-plug), the VST3 build is prone to crashing your DAW in some circumstances, so it's not advised to rely on it until it's fixed.
 
 # Project structure
 
 | Path | What it is |
 | --- | --- |
 | `crates/pequliar-dsp` | The audio processing. It knows nothing about plugins, and only uses a library for Fourier transforms. |
-| `crates/pequliar-plugin` | The layer that connects `pequliar-dsp` to a DAW. |
-| `scripts/install.sh` | Builds the plugin and copies it to `~/.clap`. |
+| `crates/pequliar-plugin` | The plugin itself: it connects `pequliar-dsp` to a DAW, and draws the window. |
+| `scripts/install.sh` | Builds the plugin and copies it to `~/.clap` and `~/.vst3`. |
 | `.github/workflows/release.yml` | Builds the plugin and publishes it on GitHub for every version tag. |
 | `about.toml`, `about.hbs` | How to collect the licenses of the libraries for a release. |
 
 # Building
 
+On Linux, run:
+
 ```shell
-cargo test              # check the audio code
-bash scripts/install.sh    # build and install for REAPER
+cargo test                 # run all tests
+bash scripts/install.sh    # build and install the CLAP and the VST3
 ```
 
-Needs Rust 1.88 or newer.
+Alternatively -- if you don't want to install it in your plugin folders -- run:
+
+```shell
+cargo test
+cargo build --release -p pequliar-plugin
+
+# The CLAP
+cp target/release/libpequliar_plugin.so pequliar-eq.clap
+
+# The VST3, which is a folder
+vst3="pequliar-eq.vst3/Contents/$(uname -m)-linux"
+mkdir -p "$vst3"
+cp target/release/libpequliar_plugin.so "$vst3/pequliar-eq.so"
+```
+
+This needs Rust 1.95 or newer.
 
 # License
 

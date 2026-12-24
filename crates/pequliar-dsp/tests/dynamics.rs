@@ -17,7 +17,7 @@ const SETTINGS: DynamicsSettings = DynamicsSettings {
     curve: Curve::Linear,
     attack: Some(0.01),
     release: Some(0.1),
-    trigger: FrequencyRange {
+    detector: FrequencyRange {
         low: 500.0,
         high: 2_000.0,
     },
@@ -100,7 +100,7 @@ fn the_level_of_a_sine_is_its_peak() {
 }
 
 #[test]
-fn only_the_trigger_range_counts() {
+fn only_the_detector_range_counts() {
     let gain = |frequency| settled(&SETTINGS, (frequency, -10.0), [1.0; 2]);
     assert!(gain(1_000.0) < -10.0);
     assert!(gain(60.0) > -0.01);
@@ -221,7 +221,7 @@ fn a_steady_low_note_keeps_a_steady_gain() {
     // A gain that wobbles along with the wave would distort it.
     let settings = DynamicsSettings {
         thresholds_db: Some([-24.0, -6.0]),
-        trigger: FrequencyRange {
+        detector: FrequencyRange {
             low: 30.0,
             high: 120.0,
         },

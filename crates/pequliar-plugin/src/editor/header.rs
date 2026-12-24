@@ -10,7 +10,7 @@ use nice_plug::{context::gui::GuiContext, prelude::Enum};
 use pequliar_dsp::LinearPhase;
 
 use super::{App, controls::choice, settings::settings, state::UiState, theme};
-use crate::params::FilterLength;
+use crate::choices::FilterLength;
 
 impl App {
     pub fn header(&mut self, ui: &mut Ui, state: &mut UiState, host: &GuiContext) {

@@ -13,7 +13,7 @@ use super::{
     meter::Mode,
     spectrum::{Compared, Source},
 };
-use crate::params::Sound;
+use crate::choices::Sound;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]

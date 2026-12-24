@@ -41,8 +41,11 @@ jobs:
         run: |
           version=${GITHUB_REF_NAME#v}
           folder=pequliar-eq-$version
-          mkdir "$folder"
+          # The library is a CLAP and a VST3 at the same time.
+          vst3="$folder/pequliar-eq.vst3/Contents/x86_64-linux"
+          mkdir -p "$vst3"
           cp target/release/libpequliar_plugin.so "$folder/pequliar-eq.clap"
+          cp target/release/libpequliar_plugin.so "$vst3/pequliar-eq.so"
           cp LICENSE README.md target/THIRD-PARTY-LICENSES.txt "$folder"
           tar -czf "$folder-linux-x86_64.tar.gz" "$folder"
           gh release create "$GITHUB_REF_NAME" "$folder-linux-x86_64.tar.gz" --verify-tag \

@@ -8,9 +8,10 @@ use std::sync::Mutex;
 use nice_plug::params::Param;
 
 use super::edit::Setter;
-use crate::params::{
-    BandParams, CurveChoice, DetectorRange, DynamicsParams, PlacementChoice, ShapeChoice,
-    SlopeChoice, Sound,
+use crate::{
+    choices::{CurveChoice, DetectorRange, PlacementChoice, ShapeChoice, SlopeChoice, Sound},
+    params::{BandParams, DynamicsParams},
+    shared::lock,
 };
 
 /// The bands that were copied last. A DAW usually loads the plugin only once,
@@ -41,7 +42,7 @@ struct DynamicsCopy {
     release: f32,
     sound: Sound,
     detector_range: DetectorRange,
-    trigger: [f32; 2],
+    detector_ends: [f32; 2],
 }
 
 impl BandCopy {
@@ -98,7 +99,7 @@ impl DynamicsCopy {
             release: params.release.value(),
             sound: params.sound.value(),
             detector_range: params.detector_range.value(),
-            trigger: [params.trigger_low.value(), params.trigger_high.value()],
+            detector_ends: [params.detector_low.value(), params.detector_high.value()],
         }
     }
 
@@ -109,14 +110,14 @@ impl DynamicsCopy {
             on: params.on.default_plain_value(),
             auto_thresholds: params.auto_thresholds.default_plain_value(),
             thresholds: [&params.min_threshold, &params.max_threshold]
-                .map(|threshold| threshold.default_plain_value()),
+                .map(Param::default_plain_value),
             curve: params.curve.default_plain_value(),
             attack: params.attack.default_plain_value(),
             release: params.release.default_plain_value(),
             sound: params.sound.default_plain_value(),
             detector_range: params.detector_range.default_plain_value(),
-            trigger: [&params.trigger_low, &params.trigger_high]
-                .map(|end| end.default_plain_value()),
+            detector_ends: [&params.detector_low, &params.detector_high]
+                .map(Param::default_plain_value),
         }
     }
 
@@ -131,18 +132,15 @@ impl DynamicsCopy {
         set.set(&params.release, self.release);
         set.set(&params.sound, self.sound);
         set.set(&params.detector_range, self.detector_range);
-        set.set(&params.trigger_low, self.trigger[0]);
-        set.set(&params.trigger_high, self.trigger[1]);
+        set.set(&params.detector_low, self.detector_ends[0]);
+        set.set(&params.detector_high, self.detector_ends[1]);
     }
 }
 
 pub fn copy(bands: Vec<BandCopy>) {
-    *COPIED.lock().unwrap_or_else(|error| error.into_inner()) = bands;
+    *lock(&COPIED) = bands;
 }
 
 pub fn copied() -> Vec<BandCopy> {
-    COPIED
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
+    lock(&COPIED).clone()
 }

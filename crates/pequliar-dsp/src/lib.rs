@@ -30,3 +30,8 @@ pub use filter::{Cascade, FilterSettings, MAX_SECTIONS, Shape, Slope};
 pub use linear::LinearPhase;
 pub use meter::{Meter, Readings, SILENCE_DB};
 pub use range::FrequencyRange;
+
+/// What to multiply the samples with for a change of this many dB.
+pub fn db_to_gain(db: f64) -> f64 {
+    10f64.powf(db / 20.0)
+}

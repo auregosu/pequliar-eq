@@ -127,7 +127,7 @@ impl OutputMenu {
 
     /// Whether the user is typing a number into the menu.
     fn has_focus(&self, ui: &Ui) -> bool {
-        let field: Option<Id> = ui.memory(|memory| memory.focused());
+        let field: Option<Id> = ui.memory(egui::Memory::focused);
         field
             .and_then(|field| ui.ctx().read_response(field))
             .is_some_and(|field| self.menu.contains_rect(field.rect))

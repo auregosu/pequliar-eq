@@ -9,7 +9,10 @@
 
 use std::f64::consts::{PI, TAU};
 
-use crate::biquad::{Biquad, Coefficients};
+use crate::{
+    biquad::{Biquad, Coefficients},
+    db_to_gain,
+};
 
 /// Stands for no sound at all, in dB.
 pub const SILENCE_DB: f64 = -200.0;
@@ -194,7 +197,7 @@ fn k_weighting(sample_rate: f64) -> [Coefficients; 2] {
     let shelf = {
         let k = (PI * 1_681.974_450_955_533 / sample_rate).tan();
         let q = 0.707_175_236_955_419_6;
-        let high = 10f64.powf(3.999_843_853_973_347 / 20.0);
+        let high = db_to_gain(3.999_843_853_973_347);
         let middle = high.powf(0.499_666_774_154_541_6);
         let a0 = 1.0 + k / q + k * k;
         Coefficients {

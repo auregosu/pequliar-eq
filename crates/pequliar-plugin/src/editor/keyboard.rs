@@ -33,7 +33,7 @@ impl Keyboard {
     /// Call this at the start of every frame.
     pub fn update(&self, ui: &Ui) {
         #[cfg(target_os = "linux")]
-        let held = self.server.as_ref().and_then(|server| server.held());
+        let held = self.server.as_ref().and_then(server::Connection::held);
         #[cfg(not(target_os = "linux"))]
         let held = None;
 

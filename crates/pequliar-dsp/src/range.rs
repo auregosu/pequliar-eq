@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Aureliusz Litwin
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//! The part of the spectrum that a filter changes, or that something listens to.
+
 use crate::filter::{FilterSettings, Shape, Slope};
 
 /// The part of the spectrum between two frequencies.

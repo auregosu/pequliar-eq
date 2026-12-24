@@ -3,7 +3,7 @@
 
 //! The plugin window.
 
-use std::sync::{Arc, MutexGuard};
+use std::sync::Arc;
 
 use egui::{Align, Event, Key, Layout, Rect, Ui, UiBuilder, ViewportCommand, vec2};
 use keyboard_types::NamedKey;
@@ -21,6 +21,7 @@ mod band_panel;
 mod controls;
 mod copies;
 mod detector;
+mod drag;
 mod draw;
 mod dynamics_panel;
 mod edit;
@@ -43,8 +44,9 @@ mod thresholds;
 mod tracks;
 
 use crate::{
-    params::{EqParams, Sound},
-    shared::Shared,
+    choices::Sound,
+    params::EqParams,
+    shared::{Shared, lock},
 };
 use edit::Editing;
 use fade::Fades;
@@ -148,11 +150,6 @@ impl App {
         }
     }
 
-    fn delete_selected(&mut self, host: &GuiContext) {
-        let set = &mut self.editing.setter(host);
-        self.graph.selected.delete(&self.params, set);
-    }
-
     fn shortcuts(&mut self, ui: &Ui, host: &GuiContext) {
         let (delete, copy, paste, undo, redo) = ui.input(|input| {
             // Holding a key down repeats it, which shouldn't paste many times.
@@ -179,7 +176,8 @@ impl App {
             )
         });
         if delete {
-            self.delete_selected(host);
+            let set = &mut self.editing.setter(host);
+            self.graph.selected.delete(&self.params, set);
         }
         if copy {
             self.graph.selected.copy(&self.params);
@@ -316,7 +314,7 @@ impl NiceEguiApp for App {
         };
         self.keyboard.update(ui);
         let params = self.params.clone();
-        let mut state = lock(&params);
+        let mut state = lock(&params.ui);
 
         if std::mem::take(&mut self.restore_size) {
             if state.size == OLD_DEFAULT_SIZE {
@@ -365,7 +363,7 @@ impl NiceEguiApp for App {
         // Before the first frame, this is only the default size.
         if !self.restore_size {
             let size = size.logical;
-            lock(&self.params).size = [size.width as f32, size.height as f32];
+            lock(&self.params.ui).size = [size.width as f32, size.height as f32];
         }
     }
 
@@ -381,11 +379,6 @@ impl NiceEguiApp for App {
     fn track_info_changed(&mut self, info: TrackInfo) {
         info.name().clone_into(&mut self.track_name);
     }
-}
-
-fn lock(params: &EqParams) -> MutexGuard<'_, UiState> {
-    // Nothing here can be left half-changed, so a panic elsewhere is harmless.
-    params.ui.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 /// Lays out a strip of the window from left to right.

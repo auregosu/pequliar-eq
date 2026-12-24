@@ -12,7 +12,7 @@ use super::{
     theme,
     tracks::{cut, track_names},
 };
-use crate::params::Sound;
+use crate::choices::Sound;
 
 /// The buttons have less space for a name than the menu.
 const BUTTON_LETTERS: usize = 12;

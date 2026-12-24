@@ -3,11 +3,11 @@
 
 //! Linear phase, together with everything else that has to wait for it.
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 use pequliar_dsp::{LinearPhase, MovedBand};
 
-use crate::{auto_gain::Wanted, params::BAND_COUNT};
+use crate::{auto_gain::Wanted, params::BAND_COUNT, shared::lock};
 
 /// Dynamic bands need a new impulse response many times per second. With longer
 /// ones than this, the gain would lag behind the sound.
@@ -153,10 +153,6 @@ impl Workshop {
             _ => Some(old),
         }
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 #[cfg(test)]

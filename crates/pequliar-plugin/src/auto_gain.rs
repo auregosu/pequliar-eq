@@ -3,7 +3,7 @@
 
 //! Keeps the EQ as loud as the original sound, if the user wants that.
 
-use pequliar_dsp::{AutoGain, DynamicsSettings, MovedBand};
+use pequliar_dsp::{AutoGain, DynamicsSettings, MovedBand, db_to_gain};
 
 use crate::{params::BAND_COUNT, ramp::Ramp, shared::Tap};
 
@@ -117,7 +117,7 @@ impl Leveler {
             let seconds = samples as f64 / self.sample_rate;
             self.gain_db += distance * (1.0 - (-seconds / time).exp());
         }
-        self.gain.glide(10f64.powf(self.gain_db / 20.0), samples);
+        self.gain.glide(db_to_gain(self.gain_db), samples);
     }
 
     fn target_db(&mut self) -> f64 {
@@ -169,7 +169,7 @@ impl Leveler {
     /// Jumps straight to the gain that it was moving to.
     pub fn finish(&mut self) {
         self.gain_db = self.target_db();
-        self.gain = Ramp::at(10f64.powf(self.gain_db / 20.0));
+        self.gain = Ramp::at(db_to_gain(self.gain_db));
     }
 
     /// The gain now. `None` if it is turned off.

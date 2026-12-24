@@ -3,7 +3,7 @@
 
 //! What to call the tracks in the spectrum menu.
 
-use crate::{params::Sound, reaper::Routing};
+use crate::{choices::Sound, reaper::Routing};
 
 /// The name of the track that `sound` comes from, and the one of the plugin's own
 /// track. `all` are the sounds that the user can choose from. `own` is empty if the

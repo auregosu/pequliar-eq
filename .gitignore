@@ -1,4 +1,7 @@
 /target
+# The README describes how to build these here.
+/pequliar-eq.clap
+/pequliar-eq.vst3/
 # Holds a path that only makes sense on your own machine.
 /.cargo/config.toml
 dev

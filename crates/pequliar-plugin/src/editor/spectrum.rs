@@ -9,7 +9,7 @@ use realfft::{RealFftPlanner, RealToComplex, num_complex::Complex};
 use serde::{Deserialize, Serialize};
 
 use super::state::AnalyzerSettings;
-use crate::{params::Sound, shared::Tap};
+use crate::{choices::Sound, shared::Tap};
 
 /// Quieter than anything that can be shown.
 const SILENCE_DB: f32 = -200.0;

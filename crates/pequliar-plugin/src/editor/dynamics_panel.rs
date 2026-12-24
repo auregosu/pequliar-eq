@@ -7,10 +7,10 @@ use egui::{
     Align2, Button, FontId, Rect, Response, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2,
 };
 use nice_plug::context::gui::GuiContext;
+use pequliar_dsp::LinearPhase;
 
 use super::{
     App,
-    band_panel::index_of,
     controls::{Quantity, knob},
     detector::detector_button,
     icons::{Icon, icon_button},
@@ -19,9 +19,10 @@ use super::{
     thresholds::{self, Heard},
 };
 use crate::{
+    choices::CurveChoice,
     linear::LONGEST_WITH_DYNAMICS,
-    params::{BandParams, CurveChoice},
-    shared::{Listen, Source},
+    params::BandParams,
+    shared::{Listen, ListenSource},
 };
 
 pub const WIDTH: f32 = 190.0;
@@ -66,7 +67,8 @@ impl App {
             }
         });
         if !is_possible {
-            too_long(ui, at(26.0, 7.0, area.width() - 26.0, 30.0));
+            let place = at(26.0, 7.0, area.width() - 26.0, 30.0);
+            too_long(ui, place, self.shared.sample_rate().into());
         }
         ui.add_enabled_ui(is_possible, |ui| {
             if is_possible {
@@ -79,7 +81,7 @@ impl App {
                 );
                 let heard = |band: &BandParams| {
                     let is_heard = band.is_active() && band.dynamics.on.value();
-                    let activity = &self.shared.activity[index_of(band, &self.params)];
+                    let activity = &self.shared.activity[self.params.index_of(band)];
                     is_heard.then(|| Heard {
                         level: activity.level(),
                         thresholds: activity.thresholds(),
@@ -133,9 +135,9 @@ impl App {
             let button = small_button(ui, "Listen", false, false).interact(Sense::drag());
             let hint = "Hold to hear the sound that the band reacts to";
             if button.on_hover_text(hint).is_pointer_button_down_on() {
-                self.graph.heard_trigger = Some(Listen {
-                    range: shown.trigger(&shown.target()),
-                    source: Source::Trigger(index_of(shown, &self.params)),
+                self.graph.heard_detector = Some(Listen {
+                    range: shown.detected_range(&shown.target()),
+                    source: ListenSource::Detector(self.params.index_of(shown)),
                 });
             }
         });
@@ -143,8 +145,10 @@ impl App {
 }
 
 /// Says why nothing happens.
-fn too_long(ui: &Ui, area: Rect) {
-    let text = format!("Not possible with more than {LONGEST_WITH_DYNAMICS} samples");
+fn too_long(ui: &Ui, area: Rect, sample_rate: f64) {
+    // The menu for the length also shows more samples at higher sample rates.
+    let longest = LinearPhase::length_of(LONGEST_WITH_DYNAMICS, sample_rate);
+    let text = format!("Not possible with more than {longest} samples");
     let font = FontId::proportional(11.0);
     let text = ui
         .painter()

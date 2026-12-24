@@ -350,7 +350,7 @@ pub fn range_end(painter: &Painter, position: Pos2, index: usize, is_hovered: bo
 }
 
 /// The end of the frequencies that a band reacts to.
-pub fn trigger_end(painter: &Painter, scale: &Scale, x: f32, index: usize, text: Option<String>) {
+pub fn detector_end(painter: &Painter, scale: &Scale, x: f32, index: usize, text: Option<String>) {
     let color = theme::band_color(index);
     let ends = [pos2(x, scale.area.top()), pos2(x, scale.area.bottom())];
     let width = if text.is_some() { 2.0 } else { 1.0 };

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use nice_plug::prelude::*;
 
 mod auto_gain;
+mod choices;
 mod editor;
 mod engine;
 mod entry;
@@ -54,7 +55,8 @@ impl Default for Pequliar {
             engine: Default::default(),
             workshop: Default::default(),
             ordered: None,
-            // SAFETY: The DAW keeps its host alive longer than the plugin.
+            // SAFETY: This is null, or a host that the DAW keeps alive longer than
+            // the plugin.
             daw: Arc::new(unsafe { Daw::new(entry::host()) }),
         }
     }
@@ -126,7 +128,7 @@ impl Plugin for Pequliar {
     ) -> bool {
         self.shared.set_sample_rate(buffer_config.sample_rate);
         // SAFETY: CLAP only activates plugins on the main thread, and after they
-        // were initialized.
+        // were initialized. A VST3 has no CLAP host to ask.
         let project_rate = unsafe { self.daw.project_rate() };
         self.shared.set_project_rate(project_rate);
         let sample_rate = f64::from(buffer_config.sample_rate);

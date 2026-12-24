@@ -16,7 +16,8 @@ use super::{
     tracks::{cut, side},
 };
 use crate::{
-    params::{BandParams, DetectorRange, MAX_FREQUENCY, MIN_FREQUENCY, Sound},
+    choices::{DetectorRange, Sound},
+    params::{BandParams, MAX_FREQUENCY, MIN_FREQUENCY},
     reaper::Routing,
     shared::Shared,
 };
@@ -154,8 +155,8 @@ fn use_range(band: &BandParams, range: DetectorRange, set: &mut Setter) {
         // Start with what it reacted to until now.
         let range = band.target().range();
         let limit = |end: f64| (end as f32).clamp(MIN_FREQUENCY, MAX_FREQUENCY);
-        set.set(&dynamics.trigger_low, limit(range.low));
-        set.set(&dynamics.trigger_high, limit(range.high));
+        set.set(&dynamics.detector_low, limit(range.low));
+        set.set(&dynamics.detector_high, limit(range.high));
     }
     set.set(&dynamics.detector_range, range);
 }

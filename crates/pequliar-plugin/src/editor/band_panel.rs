@@ -13,13 +13,13 @@ use pequliar_dsp::Shape;
 
 use super::{
     App,
-    controls::{Quantity, choice, gain_knob, knob},
+    controls::{Quantity, WHEEL_PAUSE, choice, gain_knob, knob},
     draw, dynamics_panel, fade,
     icons::{self, Icon, icon_button},
     selection::each,
     theme,
 };
-use crate::params::{BandParams, EqParams};
+use crate::params::BandParams;
 
 /// Without the part for the dynamics.
 const WIDTH: f32 = 496.0;
@@ -34,9 +34,6 @@ const SIDE_WIDTH: f32 = 120.0;
 /// How far the button that makes the bands dynamic or static sticks out on the
 /// right.
 const FLAP_WIDTH: f32 = 20.0;
-/// While the wheel turns at least this often, in seconds, it counts as one
-/// movement.
-const WHEEL_PAUSE: f32 = 0.6;
 /// How visible the box is while it lets the user reach the graph behind it.
 const GHOST: f32 = 0.25;
 
@@ -87,7 +84,7 @@ impl App {
         // A band without a dynamic range is static. But while the user is changing
         // the range, it may pass zero, and that shouldn't take its knob away.
         let is_busy = ui.input(|input| {
-            input.pointer.any_down() || input.time_since_last_scroll() < WHEEL_PAUSE
+            input.pointer.any_down() || input.time_since_last_scroll() < WHEEL_PAUSE.as_secs_f32()
         });
         let is_dynamic = self.graph.selected.is_dynamic(&self.params)
             || main.is_some() && is_busy && self.shown_dynamics == main;
@@ -128,7 +125,7 @@ impl App {
             column(ui, left, |ui| self.filter(ui, main, host));
             let layout = Layout::left_to_right(Align::Max);
             ui.scope_builder(UiBuilder::new().max_rect(middle).layout(layout), |ui| {
-                self.knobs(ui, main, is_dynamic, host)
+                self.knobs(ui, main, is_dynamic, host);
             });
             let mut action = None;
             column(ui, right, |ui| action = self.actions(ui, main, host));
@@ -230,7 +227,7 @@ impl App {
             let gains = each(&with, |band| &band.gain);
             if let Some(shown) = dynamic.first() {
                 let ranges = each(&dynamic, |band| &band.dynamics.range);
-                let shift = self.shared.activity[index_of(shown, &self.params)].shift();
+                let shift = self.shared.activity[self.params.index_of(shown)].shift();
                 gain_knob(ui, set, &gains, &ranges, shift, color, large);
             } else {
                 knob(ui, set, &gains, Quantity::Gain, "Gain", color, large);
@@ -347,11 +344,6 @@ fn color(main: usize, bands: &[&BandParams]) -> Color32 {
     } else {
         theme::DIM
     }
-}
-
-pub fn index_of(band: &BandParams, params: &EqParams) -> usize {
-    let is_same = |other: &BandParams| std::ptr::eq(other, band);
-    params.bands.iter().position(is_same).unwrap_or_default()
 }
 
 /// The bands that a control does something for, and whether there are any. If

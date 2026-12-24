@@ -7,7 +7,7 @@ use egui::{Align, Layout, RichText, Ui};
 use nice_plug::context::gui::GuiContext;
 
 use super::{App, controls::toggle, spectrum::Source, state::UiState, theme};
-use crate::params::Sound;
+use crate::choices::Sound;
 
 impl App {
     /// `source` is what the spectrum shows now, and `auxiliary` are the sounds from
