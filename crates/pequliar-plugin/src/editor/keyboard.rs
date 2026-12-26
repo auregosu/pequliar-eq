@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Aureliusz Litwin
+// Copyright (C) 2026 The Pequliar EQ contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Finds out whether Shift, Ctrl and Alt are held.

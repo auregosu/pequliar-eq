@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Aureliusz Litwin
+// Copyright (C) 2026 The Pequliar EQ contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The logo, and the small window behind it that says what this plugin is.
@@ -9,9 +9,9 @@ use egui::{
 };
 use nice_plug::prelude::Plugin;
 
-use super::{App, assets, icons::Icon, skin::colors};
+use super::{App, assets, skin::colors, widgets::Icon};
 use crate::{
-    Pequliar,
+    Pequliar, Task, manual,
     updates::{self, Update},
 };
 
@@ -24,7 +24,7 @@ impl App {
         let logo = logo(ui, vec2(160.0, 28.0)).on_hover_text("About this plugin");
         let is_open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&logo));
         if logo.clicked() && !is_open && updates::start() {
-            (self.errands.look_for_update)();
+            self.executor.execute_background(Task::LookForUpdate);
         }
         Popup::menu(&logo)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
@@ -49,6 +49,10 @@ fn contents(ui: &mut Ui) {
         Pequliar::VENDOR
     )));
     ui.separator();
+    let hint = format!("Works offline. It is also at {}", manual::WIKI);
+    if button(ui, Icon::External, "Manual", &hint).clicked() {
+        open(ui, &manual::unpack());
+    }
     link(ui, Icon::External, "Source code", updates::SOURCE);
     link(ui, Icon::External, "License: GNU GPL 3 or later", LICENSE);
     match updates::current() {
@@ -62,12 +66,20 @@ fn contents(ui: &mut Ui) {
     }
 }
 
-/// Opens a page in the browser.
 fn link(ui: &mut Ui, icon: Icon, text: &str, address: &str) {
-    let atoms = icon.with(ui.ctx(), text, colors().accent);
-    if ui.button(atoms).on_hover_text(address).clicked() {
-        ui.open_url(OpenUrl::new_tab(address));
+    if button(ui, icon, text, address).clicked() {
+        open(ui, address);
     }
+}
+
+fn button(ui: &mut Ui, icon: Icon, text: &str, hint: &str) -> Response {
+    let atoms = icon.with(ui.ctx(), text, colors().accent);
+    ui.button(atoms).on_hover_text(hint)
+}
+
+/// Opens a page in the browser.
+fn open(ui: &Ui, address: &str) {
+    ui.open_url(OpenUrl::new_tab(address));
 }
 
 /// Looks like a link, but does nothing.
@@ -89,6 +101,6 @@ fn logo(ui: &mut Ui, largest: Vec2) -> Response {
     };
     let size = size * (largest / size).min_elem();
     let (area, response) = ui.allocate_exact_size(size, Sense::click());
-    assets::paint(ui.painter(), FILE, area);
+    assets::draw(ui.painter(), FILE, area);
     response
 }

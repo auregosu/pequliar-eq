@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (C) 2026 Aureliusz Litwin
+# Copyright (C) 2026 The Pequliar EQ contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Turns the built library into a CLAP and a VST3 for the system this runs on.

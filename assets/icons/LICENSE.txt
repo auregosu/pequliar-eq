@@ -1,9 +1,9 @@
 These icons come from Lucide (https://lucide.dev) and have the license below, some of
 them under other names than there:
 
-  auto-gain, bin, close, copy, down, duplicate, external, freeze, invert, listen, next,
-  output, paste, power, previous, range, redo, settings, spectrum, undo, up, up-to-date,
-  update, zero-latency
+  auto-gain, bin, close, copy, down, duplicate, external, folder, freeze, invert, listen,
+  next, output, paste, power, previous, range, redo, settings, spectrum, undo, up,
+  up-to-date, update, zero-latency
 
 The others were drawn for Pequliar EQ and have the same license as the plugin, the GNU
 GPL, version 3 or later.

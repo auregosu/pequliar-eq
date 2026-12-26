@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Aureliusz Litwin
+// Copyright (C) 2026 The Pequliar EQ contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The top of the window: undo, versions, the phase and the settings of the graph.
@@ -9,12 +9,11 @@ use pequliar_dsp::LinearPhase;
 
 use super::{
     App,
-    controls::choice,
-    icons::{Icon, dropdown, icon_button},
     keyboard::COMMAND,
     settings::settings,
     skin::{colors, framed},
     state::UiState,
+    widgets::{Icon, choice, dropdown, icon_button},
 };
 use crate::choices::FilterLength;
 
@@ -40,16 +39,8 @@ impl App {
         });
         ui.add_space(8.0);
 
-        // The project may have changed this as well.
-        self.shared.set_b_active(state.b_is_active);
         if version_switch(ui, state.b_is_active).clicked() {
-            state.b_is_active = !state.b_is_active;
-            self.shared.set_b_active(state.b_is_active);
-            // A version that was never touched starts as a copy.
-            let current = self.editing.save();
-            if let Some(other) = state.other_version.replace(current) {
-                self.editing.load(&other, host);
-            }
+            self.switch_version(state, host);
         }
         let hint = if state.b_is_active {
             "Copy this version to A"
@@ -77,6 +68,17 @@ impl App {
             range.on_hover_text("How many dB the graph shows");
             self.phase(ui, host);
         });
+    }
+
+    /// Changes from version A to B, or back.
+    pub fn switch_version(&mut self, state: &mut UiState, host: &GuiContext) {
+        state.b_is_active = !state.b_is_active;
+        self.shared.set_version(state.version());
+        // A version that was never touched starts as a copy.
+        let current = self.editing.save();
+        if let Some(other) = state.other_version.replace(current) {
+            self.editing.load(&other, host);
+        }
     }
 
     /// How the bands are run, from right to left.
@@ -150,5 +152,5 @@ fn version_switch(ui: &mut Ui, b_is_active: bool) -> Response {
             color,
         );
     }
-    response.on_hover_text("Switch between two versions of the EQ")
+    response.on_hover_text("Switch between two versions of the EQ (Tab)")
 }

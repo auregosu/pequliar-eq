@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Aureliusz Litwin
+// Copyright (C) 2026 The Pequliar EQ contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Everything that happens after the bands: the values at the bottom of the window,
@@ -13,11 +13,9 @@ use egui::{
 use nice_plug::params::BoolParam;
 
 use super::{
-    controls::{Quantity, knob, slider, typed_value, wheel},
     edit::Setter,
-    fade,
-    icons::Icon,
     skin::{colors, framed},
+    widgets::{Icon, Quantity, fade, knob, slider, typed_value, wheel},
 };
 use crate::{params::EqParams, shared::Shared};
 
@@ -161,7 +159,7 @@ fn draw(ui: &Ui, area: Rect, params: &EqParams, is_open: bool) {
         (params.auto_gain.value(), Icon::AutoGain, colors().accent),
     ] {
         if is_shown {
-            icon.paint(ui.painter(), place, 16.0, color);
+            icon.draw(ui.painter(), place, 16.0, color);
             place.x += 20.0;
         }
     }

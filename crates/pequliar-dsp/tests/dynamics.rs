@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Aureliusz Litwin
+// Copyright (C) 2026 The Pequliar EQ contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Does the gain of a dynamic band follow the right part of the sound, as far
@@ -25,9 +25,7 @@ const SETTINGS: DynamicsSettings = DynamicsSettings {
 };
 
 fn dynamics() -> Dynamics {
-    let mut dynamics = Dynamics::default();
-    dynamics.set_sample_rate(SAMPLE_RATE);
-    dynamics
+    Dynamics::new(SAMPLE_RATE)
 }
 
 /// Plays a sine on both channels, multiplied by `channels`. Returns the gain
@@ -48,7 +46,8 @@ fn play(
                 let sample = peak * (TAU * frequency * time).sin();
                 channels.map(|gain| gain * sample)
             });
-            dynamics.process(settings, &frames)
+            dynamics.process(settings, &frames);
+            dynamics.gain_db()
         })
         .collect()
 }

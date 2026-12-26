@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Copyright (C) 2026 Aureliusz Litwin
+# Copyright (C) 2026 The Pequliar EQ contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Builds the plugin and puts it in the default folders for CLAP and VST3 plugins
-# on Linux or a Mac. Options such as `--features paint` go to `cargo build`.
+# on Linux or a Mac.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,7 +24,7 @@ Darwin)
     ;;
 esac
 
-cargo build --release -p pequliar-plugin "$@"
+cargo build --release -p pequliar-plugin
 
 # Ask Cargo where it builds, because .cargo/config.toml can move that folder.
 target=$(cargo metadata --format-version 1 --no-deps |

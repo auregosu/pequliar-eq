@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Aureliusz Litwin
+// Copyright (C) 2026 The Pequliar EQ contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Changing parameters from the interface, with undo and saved versions.
@@ -17,8 +17,8 @@ use crate::params::EqParams;
 const PAUSE_BETWEEN_EDITS: f32 = 0.4;
 const MAX_UNDO_STEPS: usize = 200;
 
-/// The value of every parameter, by id. Using ids keeps old projects working
-/// when a later version adds parameters.
+/// The value of every parameter, by its id. So a project still fits when a later version has
+/// more parameters.
 pub type SavedValues = BTreeMap<String, f32>;
 
 /// The value of every parameter, in a fixed order.
@@ -158,14 +158,17 @@ impl Editing {
     }
 
     fn apply(&mut self, values: Snapshot, host: &GuiContext) {
+        let mut last_edit = None;
+        let mut set = Setter {
+            host,
+            // This isn't an edit that the user can undo.
+            last_edit: &mut last_edit,
+        };
         for (((_, param), old), value) in self.params.iter().zip(&self.current).zip(&values) {
             // SAFETY: See `Send` above.
-            unsafe {
-                if old != value || param.unmodulated_normalized_value() != *value {
-                    host.raw_begin_set_parameter(*param);
-                    host.raw_set_parameter_normalized(*param, *value);
-                    host.raw_end_set_parameter(*param);
-                }
+            let is_different = unsafe { param.unmodulated_normalized_value() } != *value;
+            if old != value || is_different {
+                set.set_pointer(*param, *value);
             }
         }
         self.current = values;
@@ -219,6 +222,18 @@ impl Setter<'_> {
         self.begin(param);
         self.change_normalized(param, value);
         self.end(param);
+    }
+
+    /// The same for a parameter of any kind.
+    pub fn set_pointer(&mut self, param: ParamPtr, value: f32) {
+        // SAFETY: All pointers come from the parameters of this plugin. They exist as long as
+        // the plugin, and so longer than the window.
+        unsafe {
+            self.host.raw_begin_set_parameter(param);
+            self.host.raw_set_parameter_normalized(param, value);
+            self.host.raw_end_set_parameter(param);
+        }
+        *self.last_edit = Some(Instant::now());
     }
 }
 

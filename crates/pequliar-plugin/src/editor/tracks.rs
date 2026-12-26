@@ -1,11 +1,14 @@
-// Copyright (C) 2026 Aureliusz Litwin
+// Copyright (C) 2026 The Pequliar EQ contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What to call the tracks in the spectrum menu.
+//! What to call the sounds that come from other tracks.
 
-use crate::{choices::Sound, reaper::Routing};
+use crate::{choices::Sound, host::Routing};
 
-/// The name of the track that `sound` comes from, and the one of the plugin's own
+/// Longer names of tracks are cut off after this many letters.
+pub const NAME_LENGTH: usize = 24;
+
+/// What the spectrum menu calls them: the name of the track that `sound` comes from, and the one of the plugin's own
 /// track. `all` are the sounds that the user can choose from. `own` is empty if the
 /// DAW doesn't tell the name.
 pub fn track_names(
@@ -18,7 +21,7 @@ pub fn track_names(
     // Two bands can react to different channels of the same track.
     let is_same = |another: &&Sound| **another != sound && sources(**another, routing) == other;
     if all.iter().find(is_same).is_some() {
-        other += &format!(" ({})", channels(sound));
+        other += &format!(" ({})", channel_numbers(sound, "/"));
     }
     let own = if own.is_empty() { "This track" } else { own };
     [other, own.to_owned()]
@@ -39,7 +42,7 @@ fn sources(sound: Sound, routing: Option<&Routing>) -> String {
     } else {
         "Channels"
     };
-    format!("{word} {}", channels(sound))
+    format!("{word} {}", channel_numbers(sound, "/"))
 }
 
 /// What the input is called in other DAWs than REAPER, which have no numbers for
@@ -53,7 +56,7 @@ fn auxiliary_input(sound: Sound) -> String {
 }
 
 /// Which side of an auxiliary input it is.
-pub fn side(sound: Sound) -> &'static str {
+fn side(sound: Sound) -> &'static str {
     match sound {
         Sound::Channel3 => "Left",
         Sound::Channel4 => "Right",
@@ -61,15 +64,28 @@ pub fn side(sound: Sound) -> &'static str {
     }
 }
 
-/// Such as "3" and "3/4", as in REAPER. A plus sign would look as if it belonged to
-/// the names.
-fn channels(sound: Sound) -> String {
+/// Such as "3", or "3+4" with a plus sign between them.
+pub fn channel_numbers(sound: Sound, between: &str) -> String {
     let channels = sound.channels();
     if sound.is_single() {
         channels.start().to_string()
     } else {
-        format!("{}/{}", channels.start(), channels.end())
+        format!("{}{between}{}", channels.start(), channels.end())
     }
+}
+
+/// What the menu of a band calls a sound: the channels, and the tracks that send to them.
+/// Other DAWs than REAPER have no numbers for the channels.
+pub fn name(sound: Sound, routing: Option<&Routing>) -> String {
+    let Some(routing) = routing else {
+        return side(sound).to_owned();
+    };
+    let channels = channel_numbers(sound, "+");
+    let sources = routing.sources(&sound.channels()).join(", ");
+    if sources.is_empty() {
+        return channels;
+    }
+    format!("{channels}  {}", cut(&sources, NAME_LENGTH))
 }
 
 /// Leaves out everything after this many letters.
@@ -83,7 +99,7 @@ pub fn cut(name: &str, letters: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reaper::Receive;
+    use crate::host::Receive;
 
     #[test]
     fn tracks_have_their_names() {

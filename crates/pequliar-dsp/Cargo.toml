@@ -9,4 +9,6 @@ publish.workspace = true
 # Keep this crate free of plugin and interface dependencies, so the audio code
 # can be tested without a DAW and reused with any plugin format.
 [dependencies]
+# A list with a fixed size, for code that may not allocate memory.
+arrayvec = "0.7"
 realfft = "3"

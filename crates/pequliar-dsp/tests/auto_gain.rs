@@ -1,11 +1,17 @@
-// Copyright (C) 2026 Aureliusz Litwin
+// Copyright (C) 2026 The Pequliar EQ contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Does the auto gain really make the bands as loud as the original sound?
 
+mod common;
+
 use std::f64::consts::TAU;
 
-use pequliar_dsp::{AutoGain, Band, BandSettings, FilterSettings, Meter, Placement, Shape, Slope};
+use common::state;
+use pequliar_dsp::{
+    AutoGain, BandSettings, Curve, DynamicsSettings, FilterSettings, FrequencyRange, Meter,
+    Placement, Shape, Slope,
+};
 
 const SAMPLE_RATE: f64 = 48_000.0;
 const SECONDS: usize = 6;
@@ -45,7 +51,7 @@ fn band(shape: Shape, frequency: f64, gain_db: f64, placement: Placement) -> Ban
         q: 1.0,
         scale: 1.0,
     };
-    (filter, placement)
+    BandSettings { filter, placement }
 }
 
 fn loudness(sound: &[[f64; 2]]) -> f64 {
@@ -54,32 +60,30 @@ fn loudness(sound: &[[f64; 2]]) -> f64 {
     meter.readings().short_term
 }
 
-fn listen(auto: &mut AutoGain, sound: &[[f64; 2]]) {
-    auto.listen(|channel, samples| {
-        let start = sound.len() - samples.len();
-        for (sample, frame) in samples.iter_mut().zip(&sound[start..]) {
-            *sample = frame[channel] as f32;
-        }
-    });
+fn auto_gain() -> AutoGain {
+    let mut auto = AutoGain::new(SAMPLE_RATE);
+    auto.set_state(&state(&[]));
+    auto
 }
 
-/// Looks at the sound, but not at what the bands make of it.
-fn gain_db(sound: &[[f64; 2]], bands: &[BandSettings]) -> f64 {
-    let mut auto = AutoGain::new(SAMPLE_RATE, bands.len());
-    for end in (8_192..sound.len()).step_by(auto.interval()) {
-        listen(&mut auto, &sound[..end]);
+/// Plays a sound that the bands multiply by `gain`.
+fn play(auto: &mut AutoGain, sound: &[[f64; 2]], gain: f64) {
+    for before in sound.chunks(64) {
+        let mut after: Vec<_> = before.iter().map(|frame| frame.map(|x| x * gain)).collect();
+        auto.process(before, &mut after);
     }
-    // Only now, so this also checks that it needs no time after a change.
-    auto.set_bands(bands.iter().copied());
-    auto.gain_db()
+}
+
+/// The gain that `auto` moves to.
+fn gain_db(auto: &mut AutoGain) -> f64 {
+    auto.finish();
+    auto.gain_db().unwrap()
 }
 
 fn run(sound: &[[f64; 2]], bands: &[BandSettings]) -> Vec<[f64; 2]> {
     let mut output = sound.to_vec();
-    for (filter, placement) in bands {
-        let mut band = Band::default();
-        band.set_filter(filter.design(SAMPLE_RATE), *placement, false);
-        band.process(&mut output);
+    for settings in bands {
+        common::band(SAMPLE_RATE, *settings).process(&mut output);
     }
     output
 }
@@ -112,7 +116,11 @@ fn the_result_is_as_loud_as_the_original() {
     for (name, sound) in &sounds {
         let original = loudness(sound);
         for bands in &settings {
-            let gain = gain_db(sound, bands);
+            let mut auto = auto_gain();
+            play(&mut auto, sound, 1.0);
+            // Only now, so this also checks that it needs no time after a change.
+            auto.set_state(&state(bands));
+            let gain = gain_db(&mut auto);
             let result = loudness(&run(sound, bands)) + gain;
             let wrong = result - original;
             if gain == 36.0 && wrong < 0.0 {
@@ -127,41 +135,46 @@ fn the_result_is_as_loud_as_the_original() {
 /// A shelf at the very end changes every frequency by the same amount.
 #[test]
 fn it_starts_with_a_useful_guess() {
-    let mut auto = AutoGain::new(SAMPLE_RATE, 1);
-    assert_eq!(auto.gain_db(), 0.0);
-    auto.set_bands([band(Shape::LowShelf, 20_000.0, 6.0, Placement::Stereo)]);
-    assert!((auto.gain_db() + 6.0).abs() < 0.3, "{}", auto.gain_db());
+    let mut auto = auto_gain();
+    assert_eq!(gain_db(&mut auto), 0.0);
+    let shelf = band(Shape::LowShelf, 20_000.0, 6.0, Placement::Stereo);
+    auto.set_state(&state(&[shelf]));
+    let gain = gain_db(&mut auto);
+    assert!((gain + 6.0).abs() < 0.3, "{gain}");
 }
 
 #[test]
 fn a_pause_changes_nothing() {
-    let mut auto = AutoGain::new(SAMPLE_RATE, 1);
-    auto.set_bands([band(Shape::LowShelf, 200.0, 12.0, Placement::Stereo)]);
-    listen(&mut auto, &sound(1.0, 0.1, 0.0));
-    let before = auto.gain_db();
-    for _ in 0..100 {
-        listen(&mut auto, &[[0.0; 2]; 8_192]);
-    }
-    assert_eq!(auto.gain_db(), before);
+    let mut auto = auto_gain();
+    let shelf = band(Shape::LowShelf, 200.0, 12.0, Placement::Stereo);
+    auto.set_state(&state(&[shelf]));
+    play(&mut auto, &sound(1.0, 0.1, 0.0), 1.0);
+    // The end of the sound still counts.
+    play(&mut auto, &[[0.0; 2]; 16_384], 1.0);
+    let before = gain_db(&mut auto);
+    play(&mut auto, &[[0.0; 2]; 480_000], 1.0);
+    assert_eq!(gain_db(&mut auto), before);
 }
 
-/// What dynamic bands do isn't in the settings, so it has to be measured.
+/// What dynamic bands do isn't in their curves, so it has to be measured.
 #[test]
-fn it_measures_what_the_settings_do_not_say() {
-    let sound = sound(1.0, 0.1, 0.03);
-    let mut auto = AutoGain::new(SAMPLE_RATE, 1);
-    auto.set_measuring(true);
-    let half: Vec<_> = sound.iter().map(|frame| frame.map(|x| x / 2.0)).collect();
-    let interval = auto.interval();
-    let parts = sound.chunks(interval).zip(half.chunks(interval));
-    for (number, (before, after)) in parts.enumerate() {
-        auto.measure(before, after);
-        let end = number * interval + before.len();
-        if end > 8_192 {
-            listen(&mut auto, &sound[..end]);
-        }
-    }
-    assert!((auto.gain_db() - 6.02).abs() < 0.01, "{}", auto.gain_db());
-    auto.set_measuring(false);
-    assert_eq!(auto.gain_db(), 0.0);
+fn it_measures_what_the_curves_do_not_say() {
+    let mut auto = auto_gain();
+    let mut state = state(&[band(Shape::Bell, 1_000.0, 0.0, Placement::Stereo)]);
+    state.bands[0].dynamics = Some(DynamicsSettings {
+        range_db: -12.0,
+        thresholds_db: None,
+        curve: Curve::Linear,
+        attack: None,
+        release: None,
+        detector: FrequencyRange::FULL,
+        placement: Placement::Stereo,
+    });
+    auto.set_state(&state);
+    play(&mut auto, &sound(1.0, 0.1, 0.03), 0.5);
+    let gain = gain_db(&mut auto);
+    assert!((gain - 6.02).abs() < 0.01, "{gain}");
+    state.bands[0].dynamics = None;
+    auto.set_state(&state);
+    assert!(gain_db(&mut auto).abs() < 1e-9);
 }

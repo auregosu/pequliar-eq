@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Aureliusz Litwin
+// Copyright (C) 2026 The Pequliar EQ contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The bottom of the window: what the spectrum shows, and the output.
@@ -8,26 +8,28 @@ use nice_plug::context::gui::GuiContext;
 
 use super::{
     App,
-    controls::{pressed_button, toggle},
-    icons::{self, Icon, icon_switch},
-    spectrum::Source,
     state::UiState,
+    widgets::{Icon, icon_switch, icons, pressed_button, toggle},
 };
 use crate::choices::Sound;
 
 impl App {
-    /// `source` is what the spectrum shows now, and `auxiliary` are the sounds from
-    /// other tracks that it could show.
+    /// `auxiliary` are the sounds from other tracks that the spectrum could show.
     pub fn footer(
         &mut self,
         ui: &mut Ui,
         state: &mut UiState,
-        (source, auxiliary): (Source, &[Sound]),
+        auxiliary: &[Sound],
         host: &GuiContext,
     ) {
         icons::label(ui, Icon::Spectrum, "The spectrum of the sound");
-        self.source_menu(ui, &mut state.analyzer, source, auxiliary);
-        icon_switch(ui, &mut self.freeze, Icon::Freeze, "Freeze the spectrum");
+        self.source_menu(ui, &mut state.analyzer, auxiliary);
+        icon_switch(
+            ui,
+            &mut self.analyzer.is_frozen,
+            Icon::Freeze,
+            "Freeze the spectrum",
+        );
         let phase = pressed_button(ui, state.show_phase, Icon::Phase, "Phase");
         if phase.clicked() {
             state.show_phase = !state.show_phase;

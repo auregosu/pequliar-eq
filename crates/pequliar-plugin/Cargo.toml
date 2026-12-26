@@ -5,19 +5,20 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+build = "build/main.rs"
 
 [lib]
 # A plugin is a C-style dynamic library that the DAW loads while it runs.
 crate-type = ["cdylib"]
 
-[features]
-# Loads the pictures from the folder `assets` whenever the window opens, instead of
-# putting them into the plugin. For people who paint them: see `assets/README.md`.
-paint = []
+[build-dependencies]
+# Turns the manual into a web page.
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 
 [dependencies]
 pequliar-dsp = { path = "../pequliar-dsp" }
 
+arrayvec = "0.7"
 egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
 nice-plug-egui = "0.6"
 keyboard-types = "0.8"

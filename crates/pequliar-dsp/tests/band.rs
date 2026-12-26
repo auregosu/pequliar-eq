@@ -1,11 +1,14 @@
-// Copyright (C) 2026 Aureliusz Litwin
+// Copyright (C) 2026 The Pequliar EQ contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Do bands change the right part of the signal, and switch without clicks?
 
+mod common;
+
 use std::f64::consts::TAU;
 
-use pequliar_dsp::{Band, FilterSettings, Placement, Shape, Slope};
+use common::band;
+use pequliar_dsp::{BandSettings, FilterSettings, Placement, Shape, Slope};
 
 const SAMPLE_RATE: f64 = 48_000.0;
 
@@ -26,13 +29,8 @@ fn sine(n: usize) -> f64 {
 
 /// The loudest sample of each channel, once the filter has settled.
 fn peaks(placement: Placement, input: impl Fn(usize) -> [f64; 2]) -> [f64; 2] {
-    let mut band = Band::default();
-    band.set_sample_rate(SAMPLE_RATE);
-    band.set_filter(
-        filter(Shape::Bell, 6.0).design(SAMPLE_RATE),
-        placement,
-        false,
-    );
+    let filter = filter(Shape::Bell, 6.0);
+    let mut band = band(SAMPLE_RATE, BandSettings { filter, placement });
     let mut sound: Vec<_> = (0..9_600).map(input).collect();
     band.process(&mut sound);
     [0, 1].map(|channel| {
@@ -72,13 +70,7 @@ fn mid_and_side_split_what_the_channels_share() {
 
 #[test]
 fn switching_filters_does_not_click() {
-    let mut band = Band::default();
-    band.set_sample_rate(SAMPLE_RATE);
-    band.set_filter(
-        filter(Shape::Bell, 12.0).design(SAMPLE_RATE),
-        Placement::Stereo,
-        false,
-    );
+    let mut band = band(SAMPLE_RATE, filter(Shape::Bell, 12.0).into());
 
     // A click is a sudden jump between two neighbouring samples.
     let mut biggest_jump = [0f64; 2];
@@ -86,12 +78,8 @@ fn switching_filters_does_not_click() {
     let mut sound: Vec<_> = (0..9_600).map(|n| [sine(n); 2]).collect();
     for (part, frames) in sound.chunks_mut(2_400).enumerate() {
         match part {
-            2 => band.set_filter(
-                filter(Shape::HighCut, 0.0).design(SAMPLE_RATE),
-                Placement::Stereo,
-                false,
-            ),
-            3 => band.set_filter(Default::default(), Placement::Stereo, false),
+            2 => band.set(Some(filter(Shape::HighCut, 0.0).into())),
+            3 => band.set(None),
             _ => {}
         }
         band.process(frames);
@@ -112,12 +100,7 @@ fn switching_filters_does_not_click() {
 
 #[test]
 fn silence_becomes_exactly_silent() {
-    let mut band = Band::default();
-    band.set_filter(
-        filter(Shape::LowCut, 0.0).design(SAMPLE_RATE),
-        Placement::Stereo,
-        false,
-    );
+    let mut band = band(SAMPLE_RATE, filter(Shape::LowCut, 0.0).into());
     band.process(&mut [[1.0; 2]]);
     let mut frames = [[0.0; 2]; 100];
     for _ in 0..480 {
@@ -145,19 +128,14 @@ fn moving_the_scale_does_not_click() {
                 scale,
                 ..filter(shape, 6.0)
             };
-            let mut band = Band::default();
-            band.set_sample_rate(SAMPLE_RATE);
-            let mut last = filter(0.0);
-            band.set_filter(last.design(SAMPLE_RATE), Placement::Stereo, false);
+            let mut band = band(SAMPLE_RATE, filter(0.0).into());
             let sine = |n| (TAU * 300.0 * n as f64 / SAMPLE_RATE).sin();
             let mut output: Vec<_> = (0..14_400).map(|n| [sine(n); 2]).collect();
             for (number, frames) in output.chunks_mut(16).enumerate() {
                 // Rests at 0, 100 and 200 percent for a moment.
                 let step = (number as f64 / 150.0).min(5.0);
-                let next = filter((step / 2.0).floor() + (step % 2.0 - 1.0).max(0.0));
-                let is_like = next.is_like(&last);
-                band.set_filter(next.design(SAMPLE_RATE), Placement::Stereo, is_like);
-                last = next;
+                let scale = (step / 2.0).floor() + (step % 2.0 - 1.0).max(0.0);
+                band.set(Some(filter(scale).into()));
                 band.process(frames);
             }
             // This is tiny for a smooth curve, even while its height changes.
@@ -174,13 +152,8 @@ fn the_size_of_the_pieces_does_not_matter() {
     use Placement::*;
     for placement in [Stereo, Left, Right, Mid, Side] {
         let run = |size: usize| {
-            let mut band = Band::default();
-            band.set_sample_rate(SAMPLE_RATE);
-            band.set_filter(
-                filter(Shape::LowCut, 0.0).design(SAMPLE_RATE),
-                placement,
-                false,
-            );
+            let filter = filter(Shape::LowCut, 0.0);
+            let mut band = band(SAMPLE_RATE, BandSettings { filter, placement });
             let mut sound: Vec<_> = (0..2_000).map(|n| [sine(n), 0.5 - sine(3 * n)]).collect();
             sound
                 .chunks_mut(size)

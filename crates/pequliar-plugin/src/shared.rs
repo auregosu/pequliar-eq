@@ -1,11 +1,11 @@
-// Copyright (C) 2026 Aureliusz Litwin
+// Copyright (C) 2026 The Pequliar EQ contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What the audio thread and the interface tell each other.
+//! What the audio thread and the window tell each other.
 //!
-//! The audio thread may never wait, so it uses no locks. It writes to
-//! plain atomic numbers, and the interface reads whatever is there. In the
-//! worst case a picture mixes samples from two moments, which nobody can see.
+//! The audio thread may never wait, so it uses no locks. It writes to plain atomic numbers,
+//! and the window reads whatever is there. In the worst case a picture mixes samples from
+//! two moments, which nobody can see.
 
 use std::sync::{
     Mutex, MutexGuard, PoisonError,
@@ -13,9 +13,9 @@ use std::sync::{
 };
 
 use nice_plug::prelude::{AtomicF32, Enum};
-use pequliar_dsp::{FrequencyRange, Readings};
+use pequliar_dsp::{Dynamics, FrequencyRange, Readings, Version};
 
-use crate::{choices::Sound, params::BAND_COUNT, reaper::Routing};
+use crate::{audio::LinearMode, choices::Sound, host::Routing, params::BAND_COUNT};
 
 /// Must be a power of two, and hold the largest spectrum window.
 const TAP_LENGTH: usize = 16_384;
@@ -51,9 +51,12 @@ pub struct Shared {
     restart_integrated: AtomicBool,
     /// What the auto gain does now, in dB. NaN while it is off.
     auto_gain: AtomicF32,
-    /// Which of the two versions of the EQ is playing.
-    is_b_active: AtomicBool,
+    /// Whether version B of the EQ is playing, and not A.
+    is_b_playing: AtomicBool,
     version_copied: AtomicBool,
+    /// A background thread puts a new one here, because that allocates memory. The audio
+    /// thread swaps it with the one that it has used before, but never waits for the lock.
+    pub linear_mode: Mutex<Option<Box<LinearMode>>>,
     /// What REAPER last said about the track. The audio thread never uses this.
     routing: Mutex<Option<Routing>>,
 }
@@ -75,8 +78,9 @@ impl Default for Shared {
             readings: Default::default(),
             restart_integrated: AtomicBool::new(false),
             auto_gain: AtomicF32::new(f32::NAN),
-            is_b_active: AtomicBool::new(false),
+            is_b_playing: AtomicBool::new(false),
             version_copied: AtomicBool::new(false),
+            linear_mode: Mutex::default(),
             routing: Mutex::default(),
         };
         shared.set_readings(&Readings::default());
@@ -124,12 +128,17 @@ impl Shared {
     }
 
     /// Call this before the parameters change to those of the other version.
-    pub fn set_b_active(&self, is_b_active: bool) {
-        self.is_b_active.store(is_b_active, Ordering::Release);
+    pub fn set_version(&self, version: Version) {
+        self.is_b_playing
+            .store(version == Version::B, Ordering::Release);
     }
 
-    pub fn is_b_active(&self) -> bool {
-        self.is_b_active.load(Ordering::Acquire)
+    pub fn version(&self) -> Version {
+        if self.is_b_playing.load(Ordering::Acquire) {
+            Version::B
+        } else {
+            Version::A
+        }
     }
 
     /// Call this when the user replaces the other version with this one.
@@ -228,16 +237,29 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Default)]
 pub struct Activity {
     /// How far they have moved the gain.
-    pub shift: AtomicF32,
+    gain: AtomicF32,
     /// The level of the sound that they react to.
-    pub level: AtomicF32,
+    level: AtomicF32,
     /// The thresholds, which move if they are automatic.
-    pub thresholds: [AtomicF32; 2],
+    thresholds: [AtomicF32; 2],
 }
 
 impl Activity {
-    pub fn shift(&self) -> f32 {
-        self.shift.load(Ordering::Relaxed)
+    /// The level and the thresholds stay as they were while the dynamics aren't on.
+    pub fn set(&self, dynamics: &Dynamics, is_on: bool) {
+        let set = |shared: &AtomicF32, value: f64| shared.store(value as f32, Ordering::Relaxed);
+        set(&self.gain, dynamics.gain_db());
+        if !is_on {
+            return;
+        }
+        set(&self.level, dynamics.level_db());
+        for (shared, threshold) in self.thresholds.iter().zip(dynamics.thresholds_db()) {
+            set(shared, threshold);
+        }
+    }
+
+    pub fn gain(&self) -> f32 {
+        self.gain.load(Ordering::Relaxed)
     }
 
     pub fn level(&self) -> f32 {
@@ -284,7 +306,7 @@ impl ListenSource {
     }
 }
 
-/// How the interface asks for a [`Listen`].
+/// How the window asks for a [`Listen`].
 #[derive(Default)]
 pub struct ListenRequest {
     /// Both ends as `f32` bits, in one number so that they always belong
@@ -293,13 +315,13 @@ pub struct ListenRequest {
     /// The [`ListenSource`]. If this comes a moment later than the range, nobody hears
     /// it, because both change softly.
     source: AtomicUsize,
-    /// A request ends by itself if the interface doesn't repeat it. Otherwise a window
+    /// A request ends by itself if the window doesn't repeat it. Otherwise one
     /// that is hidden or stuck could leave the sound filtered.
     repeated: Heartbeat,
 }
 
 impl ListenRequest {
-    /// The interface calls this for every frame that it draws.
+    /// The window calls this for every frame that it draws.
     pub fn set(&self, listen: Option<Listen>) {
         let source = listen.map_or(0, |listen| listen.source.to_number());
         self.source.store(source, Ordering::Relaxed);
@@ -353,7 +375,7 @@ impl Default for Heartbeat {
 }
 
 impl Heartbeat {
-    /// The interface calls this again and again.
+    /// The window calls this again and again.
     pub fn beat(&self) {
         self.age.store(0, Ordering::Relaxed);
     }

@@ -1,8 +1,8 @@
-// Copyright (C) 2026 Aureliusz Litwin
+// Copyright (C) 2026 The Pequliar EQ contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The choices that parameters offer. Like those, they are saved by id, so never
-//! change an id that has been released.
+//! The choices that parameters offer. Like those, they are saved by id, so don't change one
+//! after the release of 0.2.0.
 
 use std::ops::RangeInclusive;
 
@@ -66,15 +66,6 @@ pub enum Sound {
     Track,
     #[id = "3+4"]
     #[name = "Channels 3+4"]
-    // These existed for a while. Without them, the window forgets everything.
-    #[serde(
-        alias = "Channels56",
-        alias = "Channel5",
-        alias = "Channel6",
-        alias = "Channels78",
-        alias = "Channel7",
-        alias = "Channel8"
-    )]
     Channels34,
     #[id = "3"]
     #[name = "Channel 3"]

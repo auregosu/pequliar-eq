@@ -1,24 +1,31 @@
-// Copyright (C) 2026 Aureliusz Litwin
+// Copyright (C) 2026 The Pequliar EQ contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The menu with the settings of the graph, and with the skin.
 
 use egui::{
-    Align, Align2, FontId, Layout, Popup, PopupCloseBehavior, RectAlign, RichText, Sense, Ui, vec2,
+    Align, Align2, FontId, Id, Layout, OpenUrl, Popup, PopupCloseBehavior, RectAlign, RichText,
+    Sense, Ui, vec2,
 };
 
 use super::{
-    SAMPLE_RATES, assets,
-    icons::{Icon, icon_button},
+    SAMPLE_RATES,
+    analyzer::{SMOOTHING_WIDTHS, WINDOW_SIZES},
+    assets,
     skin::{self, colors},
-    spectrum::WINDOW_SIZES,
     state::{AnalyzerSettings, ChosenRate},
+    widgets::{Icon, icon_button},
 };
 
 /// The button for the menu. It is at the right end of the header, so the menu opens
 /// below it and to the left.
 pub fn settings(ui: &mut Ui, analyzer: &mut AnalyzerSettings, project_rate: f32) {
     let button = icon_button(ui, Icon::Settings, "Settings");
+    let skins = Id::unique("skins");
+    if button.clicked() {
+        // Not for every frame, because this reads a folder on the disk.
+        ui.data_mut(|data| data.insert_temp(skins, assets::skins()));
+    }
     // It stays open, so that the user can try one choice after another.
     let menu = Popup::menu(&button)
         .align(RectAlign::BOTTOM_END)
@@ -50,6 +57,11 @@ pub fn settings(ui: &mut Ui, analyzer: &mut AnalyzerSettings, project_rate: f32)
                 ui.selectable_value(&mut analyzer.window_size, size, size.to_string());
             }
         });
+        row(ui, "Smoothing", "octave", |ui| {
+            for (width, name) in SMOOTHING_WIDTHS {
+                ui.selectable_value(&mut analyzer.smoothing, width, name);
+            }
+        });
         row(ui, "Fall rate", "dB per second", |ui| {
             for rate in [15.0, 40.0, 120.0] {
                 ui.selectable_value(&mut analyzer.fall_rate, rate, rate.to_string());
@@ -61,20 +73,34 @@ pub fn settings(ui: &mut Ui, analyzer: &mut AnalyzerSettings, project_rate: f32)
             }
         });
         ui.add_space(8.0);
-        skins(ui);
+        let skins: Vec<String> = ui.data(|data| data.get_temp(skins)).unwrap_or_default();
+        skin_choice(ui, &skins);
     });
 }
 
 /// This is for all projects, while the settings above belong to one.
-fn skins(ui: &mut Ui) {
+fn skin_choice(ui: &mut Ui, skins: &[String]) {
     let current = skin::current();
     row(ui, "Skin", "", |ui| {
-        for name in assets::skins() {
-            let choice = ui.selectable_label(name == current.name, shown_name(&name));
-            if choice.on_hover_text("For all projects").clicked() {
-                skin::choose(&name);
+        // Someone can have so many that they need several lines.
+        let layout = Layout::left_to_right(Align::Center).with_main_wrap(true);
+        ui.allocate_ui_with_layout(vec2(300.0, 20.0), layout, |ui| {
+            for name in skins {
+                let choice = ui.selectable_label(*name == current.name, shown_name(name));
+                if choice.on_hover_text("For all projects").clicked() {
+                    skin::choose(name);
+                }
             }
-        }
+            let hint = "Open the folder for your own skins";
+            if icon_button(ui, Icon::Folder, hint).clicked()
+                && let Ok(folder) = assets::create_own_folder()
+            {
+                ui.open_url(OpenUrl::new_tab(folder.display()));
+                // The list has to be read again after the user has added a skin, and that
+                // happens when the menu opens.
+                ui.close();
+            }
+        });
     });
     if let Some(problem) = &current.problem {
         // The menu would stretch every line of a longer text to its full width.

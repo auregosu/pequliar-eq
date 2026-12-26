@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Pequliar EQ {version}</title>
+<style>
+    :root {
+        --background: #0d0e11;
+        --panel: #1b1d24;
+        --border: #363945;
+        --text: #dcdfe6;
+        --text-dim: #9398a5;
+        --accent: #f4c95d;
+        color-scheme: dark;
+        scroll-padding-top: 1.5rem;
+    }
+    body {
+        display: flex;
+        justify-content: center;
+        gap: 3rem;
+        margin: 0;
+        padding: 0 1.5rem;
+        background: var(--background);
+        color: var(--text);
+        font: 1rem/1.6 "IBM Plex Sans", system-ui, sans-serif;
+    }
+    nav {
+        position: sticky;
+        top: 0;
+        flex: none;
+        height: 100vh;
+        padding: 2rem 0;
+        box-sizing: border-box;
+        overflow-y: auto;
+    }
+    nav strong { color: var(--accent); }
+    nav ul { padding: 0; list-style: none; }
+    nav li { margin: 0.4rem 0; }
+    nav a { color: var(--text); text-decoration: none; }
+    nav a:hover { color: var(--accent); }
+    main { max-width: 46rem; min-width: 0; padding-bottom: 50vh; }
+    article { padding: 2rem 0; border-bottom: 1px solid var(--border); }
+    h1 { margin: 0 0 1rem; font-size: 1.9rem; }
+    h2 { margin: 2.2rem 0 0.6rem; font-size: 1.25rem; }
+    a { color: var(--accent); }
+    img { max-width: 100%; border-radius: 6px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td {
+        padding: 0.45rem 0.8rem 0.45rem 0;
+        border-bottom: 1px solid var(--border);
+        text-align: left;
+        vertical-align: top;
+    }
+    th { color: var(--text-dim); font-weight: 500; }
+    code {
+        padding: 0.1rem 0.35rem;
+        border-radius: 4px;
+        background: var(--panel);
+        font-size: 0.9em;
+        overflow-wrap: anywhere;
+    }
+    pre { padding: 0.8rem 1rem; border-radius: 6px; background: var(--panel); overflow-x: auto; }
+    pre code { padding: 0; background: none; overflow-wrap: normal; }
+    blockquote {
+        margin: 1rem 0;
+        padding: 0.1rem 1rem;
+        border-left: 4px solid var(--accent);
+        background: var(--panel);
+    }
+    @media (max-width: 50rem) {
+        body { display: block; }
+        nav { position: static; height: auto; padding-bottom: 0; }
+    }
+</style>
+</head>
+<body>
+<nav>
+<strong>Pequliar EQ {version}</strong>
+{menu}</nav>
+<main>
+{chapters}</main>
+</body>
+</html>

@@ -1,14 +1,15 @@
-// Copyright (C) 2026 Aureliusz Litwin
+// Copyright (C) 2026 The Pequliar EQ contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The files in the folder `assets`. Its README says how to make them.
+//! The files in the folder `assets`, and the skins that the user has added. The README in
+//! that folder says how to make them.
 //!
 //! The screen shows a picture best if every dot of it is exactly one dot of the
 //! screen. So this makes a copy of each picture in the size in which it is needed: a
-//! vector graphic is drawn in that size, and a painted one is scaled down once, more
+//! vector graphic is drawn in that size, and a raster graphic is scaled down once, more
 //! carefully than the graphics card would do it for every frame.
 
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, fs, io, path::PathBuf, sync::Arc};
 
 use egui::{
     Color32, ColorImage, Context, Id, Image, Mesh, Painter, Pos2, Rect, Shape, TextureFilter,
@@ -20,78 +21,85 @@ use resvg::{
 };
 
 use super::skin;
+use crate::preferences;
 
-/// Painted pictures have this many dots per point, so that they are sharp enough for
-/// every screen.
-const PAINTED: f32 = 4.0;
+/// Raster graphics have this many dots per point, so that they are sharp enough for every
+/// screen.
+const RASTER_DOTS_PER_POINT: f32 = 4.0;
 /// All of a texture.
 const WHOLE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 
 // This has the name of each file without its ending, and what is in it.
-#[cfg(any(test, not(feature = "paint")))]
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 
 /// What is in a file, by its name without the ending.
-#[cfg(not(feature = "paint"))]
 pub fn file(name: &str) -> Option<Cow<'static, [u8]>> {
+    if let Some((skin, file)) = in_skin(name)
+        && let Some(folder) = own_skin(skin)
+    {
+        return ["json", "png", "svg"]
+            .iter()
+            .find_map(|kind| fs::read(folder.join(format!("{file}.{kind}"))).ok())
+            .map(Cow::Owned);
+    }
     let (_, bytes) = FILES.iter().find(|(file, _)| *file == name)?;
     Some(Cow::Borrowed(bytes))
 }
 
 /// The names of all skins, with the default one first.
 pub fn skins() -> Vec<String> {
-    let mut skins = skin_folders();
-    skins.sort_by_key(|name| (name != skin::DEFAULT, name.to_lowercase()));
+    let files = FILES.iter().filter_map(|(file, _)| in_skin(file));
+    let mut skins: Vec<_> = files.map(|(skin, _)| skin.to_owned()).collect();
+    skins.extend(own_skins());
+    skins.sort_by_cached_key(|name| (name != skin::DEFAULT, name.to_lowercase(), name.clone()));
+    skins.dedup();
     skins
 }
 
-#[cfg(not(feature = "paint"))]
-fn skin_folders() -> Vec<String> {
-    let files = FILES
-        .iter()
-        .filter_map(|(file, _)| file.strip_prefix("skin/"));
-    let mut folders: Vec<_> = files
-        .filter_map(|file| Some(file.split_once('/')?.0.to_owned()))
-        .collect();
-    // The files of a skin are beside each other.
-    folders.dedup();
-    folders
+/// Splits the name of a file in a skin into the skin and the rest.
+pub fn in_skin(file: &str) -> Option<(&str, &str)> {
+    file.strip_prefix("skin/")?.split_once('/')
 }
 
-/// With `paint`, the files come straight from here. This lets someone who paints see a
-/// change without building the plugin again.
-#[cfg(feature = "paint")]
-const FOLDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
-
-#[cfg(feature = "paint")]
-pub fn file(name: &str) -> Option<Cow<'static, [u8]>> {
-    ["svg", "png", "ttf", "json"]
-        .iter()
-        .find_map(|kind| std::fs::read(format!("{FOLDER}/{name}.{kind}")).ok())
-        .map(Cow::Owned)
+/// Where the user can add skins. This folder may not exist.
+fn own_folder() -> Option<PathBuf> {
+    Some(preferences::folder()?.join("skins"))
 }
 
-#[cfg(feature = "paint")]
-fn skin_folders() -> Vec<String> {
-    let entries = std::fs::read_dir(format!("{FOLDER}/skin"));
-    let entries = entries.into_iter().flatten().flatten();
-    let folders = entries.filter(|entry| entry.path().is_dir());
-    folders
-        .filter_map(|folder| folder.file_name().into_string().ok())
+/// The same folder, which exists after this.
+pub fn create_own_folder() -> io::Result<PathBuf> {
+    let folder = own_folder().ok_or(io::ErrorKind::NotFound)?;
+    fs::create_dir_all(&folder)?;
+    Ok(folder)
+}
+
+/// The folder of a skin that the user has added. It may have the same name as one inside the
+/// plugin, and is used instead of it then.
+fn own_skin(name: &str) -> Option<PathBuf> {
+    let folder = own_folder()?.join(name);
+    folder.is_dir().then_some(folder)
+}
+
+fn own_skins() -> Vec<String> {
+    let entries = own_folder().and_then(|folder| fs::read_dir(folder).ok());
+    let names = entries.into_iter().flatten().flatten();
+    names
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| !name.starts_with('.') && own_skin(name).is_some())
         .collect()
 }
 
 /// A picture in its original form.
 enum Source {
     Vector(Box<Tree>),
-    Painted(Pixmap),
+    Raster(Pixmap),
 }
 
 impl Source {
     fn load(name: &str) -> Option<Self> {
         let bytes = file(name)?;
-        if let Ok(painted) = Pixmap::decode_png(&bytes) {
-            return Some(Self::Painted(painted));
+        if let Ok(picture) = Pixmap::decode_png(&bytes) {
+            return Some(Self::Raster(picture));
         }
         let tree = Tree::from_data(&bytes, &Options::default(), &Resolvers::default()).ok()?;
         Some(Self::Vector(Box::new(tree)))
@@ -101,8 +109,8 @@ impl Source {
     fn size(&self) -> Vec2 {
         match self {
             Self::Vector(tree) => vec2(tree.size().width(), tree.size().height()),
-            Self::Painted(painted) => {
-                vec2(painted.width() as f32, painted.height() as f32) / PAINTED
+            Self::Raster(picture) => {
+                vec2(picture.width() as f32, picture.height() as f32) / RASTER_DOTS_PER_POINT
             }
         }
     }
@@ -117,7 +125,7 @@ impl Source {
                 resvg::render(tree, scale, &mut picture.as_mut());
                 Some(picture)
             }
-            Self::Painted(painted) => scaled(painted, size),
+            Self::Raster(picture) => scaled(picture, size),
         }
     }
 }
@@ -253,8 +261,8 @@ pub fn colored(
     Some(Image::new((texture.id(), size)).tint(color))
 }
 
-/// Shows a single-colored picture.
-pub fn paint_colored(painter: &Painter, name: &str, area: Rect, color: Color32) {
+/// Draws a single-colored picture.
+pub fn draw_colored(painter: &Painter, name: &str, area: Rect, color: Color32) {
     let dots = area.size() * painter.pixels_per_point();
     if let Some(texture) = texture(painter.ctx(), name, dots, Look::Shape) {
         let area = on_dots(painter.ctx(), area);
@@ -262,8 +270,8 @@ pub fn paint_colored(painter: &Painter, name: &str, area: Rect, color: Color32) 
     }
 }
 
-/// Shows a picture in its own colors. Returns whether there is one.
-pub fn paint(painter: &Painter, name: &str, area: Rect) -> bool {
+/// Draws a picture in its own colors. Returns whether there is one.
+pub fn draw(painter: &Painter, name: &str, area: Rect) -> bool {
     let dots = area.size() * painter.pixels_per_point();
     let Some(texture) = texture(painter.ctx(), name, dots, Look::AsItIs) else {
         return false;
@@ -281,7 +289,7 @@ pub fn cover(painter: &Painter, name: &str, area: Rect) -> bool {
         return false;
     };
     let largest = context.input(|input| input.max_texture_side) as f32;
-    let dots = size * PAINTED;
+    let dots = size * RASTER_DOTS_PER_POINT;
     let dots = dots * (largest / dots.max_elem()).min(1.0);
     let Some(texture) = texture(context, name, dots, Look::AnySize) else {
         return false;
@@ -342,6 +350,25 @@ mod tests {
             let is_visible = picture.data().chunks(4).any(|dot| dot[3] > 0);
             assert!(is_visible, "{name} is empty");
         }
+    }
+
+    #[test]
+    fn users_can_add_skins() {
+        let skins_before = skins();
+        let folder = own_folder().unwrap();
+        for skin in [skin::DEFAULT, "oak", ".hidden"] {
+            fs::create_dir_all(folder.join(skin)).unwrap();
+        }
+        fs::write(folder.join("oak/colors.json"), "{}").unwrap();
+        fs::write(folder.join("a file"), "").unwrap();
+
+        assert_eq!(skins(), [skins_before, vec!["oak".to_owned()]].concat());
+        assert_eq!(file("skin/oak/colors").as_deref(), Some(&b"{}"[..]));
+        // This one replaces the default skin, so nothing of that is left.
+        assert_eq!(file("skin/default/colors"), None);
+
+        fs::remove_dir_all(preferences::folder().unwrap()).unwrap();
+        assert!(file("skin/default/colors").is_some());
     }
 
     #[test]

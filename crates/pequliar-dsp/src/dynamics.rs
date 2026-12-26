@@ -1,25 +1,33 @@
-// Copyright (C) 2026 Aureliusz Litwin
+// Copyright (C) 2026 The Pequliar EQ contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Lets the gain of a band follow the sound.
+//!
+//! This is what a compressor or expander does, but for one band only. The parts are
+//! explained in Giannoulis, Massberg and Reiss, "Digital Dynamic Range Compressor Design: A
+//! Tutorial and Analysis", J. Audio Eng. Soc. 60 (2012): a level detector (`measure`), a
+//! gain computer (`amount`), and a smoothing of the gain with the attack and release times
+//! (`move_amount`). The automatic settings are our own.
 
 use crate::{
-    band::{Band, Placement},
-    filter::Slope,
-    range::FrequencyRange,
+    band::{Band, BandSettings, CHUNK, Placement},
+    filter::{FrequencyRange, Slope},
+    smoothing::smoothing,
 };
 
 /// The level that counts as silence for the average, in dB.
 const SILENCE: f64 = -80.0;
 /// How long the average looks back, in seconds.
 const AVERAGE_TIME: f64 = 3.0;
-/// Quieter than the average by this much is a pause, in dB. Pauses hardly count,
-/// or the first note after one would seem very loud.
+/// Quieter than the average by this much is a pause, in dB. Pauses hardly count, or the
+/// first note after one would seem very loud.
 const PAUSE: f64 = 12.0;
 const PAUSE_WEIGHT: f64 = 0.1;
 
-/// The sound is copied in pieces of at most this many samples.
-const CHUNK: usize = 64;
+/// How long the gain takes to return when the dynamics are turned off, in seconds.
+const RETURN_TIME: f64 = 0.02;
+/// Closer than this, the gain counts as returned, in dB.
+const RETURNED: f64 = 0.001;
 
 /// How the gain gets from one end of its range to the other while the level rises
 /// from the lower threshold to the upper one.
@@ -57,9 +65,10 @@ pub struct DynamicsSettings {
 #[derive(Debug, Clone)]
 pub struct Dynamics {
     sample_rate: f64,
+    /// Whether it hasn't heard anything yet.
+    is_new: bool,
     /// Leaves only the frequencies that count.
     filter: Band,
-    filtered: Option<FrequencyRange>,
     /// The smoothed power of both channels.
     power: [f64; 2],
     average: Average,
@@ -68,40 +77,31 @@ pub struct Dynamics {
     /// The same, but it only gets high after a while.
     sustained: f64,
     thresholds_db: [f64; 2],
+    gain_db: f64,
 }
 
-impl Default for Dynamics {
-    fn default() -> Self {
+impl Dynamics {
+    pub fn new(sample_rate: f64) -> Self {
         Self {
-            sample_rate: 48_000.0,
-            filter: Band::default(),
-            filtered: None,
+            sample_rate,
+            is_new: true,
+            filter: Band::new(sample_rate),
             power: [0.0; 2],
             average: Average::default(),
             amount: 0.0,
             sustained: 0.0,
             thresholds_db: [0.0; 2],
+            gain_db: 0.0,
         }
-    }
-}
-
-impl Dynamics {
-    /// Also forgets everything else.
-    pub fn set_sample_rate(&mut self, sample_rate: f64) {
-        *self = Self {
-            sample_rate,
-            ..Self::default()
-        };
-        self.filter.set_sample_rate(sample_rate);
     }
 
     /// Forgets all past audio.
     pub fn reset(&mut self) {
-        self.set_sample_rate(self.sample_rate);
+        *self = Self::new(self.sample_rate);
     }
 
-    /// The level of the part of the sound that counts, in dB. A sine that just
-    /// reaches full scale has 0 dB.
+    /// The level of the part of the sound that counts, in dB. A sine that just reaches full
+    /// scale has 0 dB.
     pub fn level_db(&self) -> f64 {
         10.0 * (2.0 * self.power[0].max(self.power[1]) + 1e-12).log10()
     }
@@ -111,38 +111,51 @@ impl Dynamics {
         self.thresholds_db
     }
 
-    /// Listens to some samples. Returns how far the gain moves after them, in dB.
-    ///
-    /// Call this for a few samples at a time, because the gain only changes once
-    /// per call.
-    pub fn process(&mut self, settings: &DynamicsSettings, frames: &[[f64; 2]]) -> f64 {
+    /// How far the gain has moved, in dB.
+    pub fn gain_db(&self) -> f64 {
+        self.gain_db
+    }
+
+    /// Listens to some samples, and moves the gain. Call this for a few samples at a time,
+    /// because the gain only changes once per call.
+    pub fn process(&mut self, settings: &DynamicsSettings, frames: &[[f64; 2]]) {
         let seconds = frames.len() as f64 / self.sample_rate;
-        let period = 1.0 / center(&settings.detector);
+        let period = 1.0 / settings.detector.center();
         self.measure(settings, frames, period);
         let level = self.level_db();
         self.average.add(level, seconds);
 
-        // With automatic thresholds, the average level uses half of the range.
-        // Louder moments use more, and quieter ones less.
+        // With automatic thresholds, the average level uses half of the range. Louder
+        // moments use more, and quieter ones less.
         self.thresholds_db = settings
             .thresholds_db
             .unwrap_or_else(|| around(self.average.level_db, settings.range_db));
         let target = amount(level, self.thresholds_db, settings.curve);
-        self.follow(target, settings, seconds, period);
-        settings.range_db * self.amount
+        self.move_amount(target, settings, seconds, period);
+        self.gain_db = settings.range_db * self.amount;
+    }
+
+    /// Lets the gain return to where it is without dynamics, while they are turned off.
+    pub fn release(&mut self, samples: usize) {
+        if self.gain_db == 0.0 {
+            return;
+        }
+        let seconds = samples as f64 / self.sample_rate;
+        self.gain_db -= self.gain_db * smoothing(seconds, RETURN_TIME);
+        if self.gain_db.abs() < RETURNED {
+            self.reset();
+        }
     }
 
     fn measure(&mut self, settings: &DynamicsSettings, frames: &[[f64; 2]], period: f64) {
-        if self.filtered != Some(settings.detector) {
-            let filter = settings.detector.filter(self.sample_rate, Slope::Db24);
-            let cascade = filter
-                .map(|filter| filter.design(self.sample_rate))
-                .unwrap_or_default();
-            self.filter.set_filter(cascade, Placement::Stereo, true);
-            self.filtered = Some(settings.detector);
+        let filter = settings.detector.filter(self.sample_rate, Slope::Db24);
+        self.filter.set(filter.map(BandSettings::from));
+        if std::mem::take(&mut self.is_new) {
+            // Start with this filter at once, instead of fading to it.
+            self.filter.reset();
         }
         // Averaging over about one wave gives a steady level for a steady tone.
-        let share = share(1.0 / self.sample_rate, period.clamp(0.0005, 0.025));
+        let smoothing = smoothing(1.0 / self.sample_rate, period.clamp(0.0005, 0.025));
         for frames in frames.chunks(CHUNK) {
             let mut heard = [[0.0; 2]; CHUNK];
             let heard = &mut heard[..frames.len()];
@@ -152,25 +165,25 @@ impl Dynamics {
             self.filter.process(heard);
             for frame in heard {
                 for (power, sample) in self.power.iter_mut().zip(frame) {
-                    *power += (*sample * *sample - *power) * share;
+                    *power += (*sample * *sample - *power) * smoothing;
                 }
             }
         }
     }
 
-    /// Moves towards `target`, but not at once.
-    fn follow(&mut self, target: f64, settings: &DynamicsSettings, seconds: f64, period: f64) {
-        // Low notes need more time. Moving the gain within a single wave would
-        // change its shape, which sounds distorted.
+    /// Moves `amount` towards `target` with the attack and release times.
+    fn move_amount(&mut self, target: f64, settings: &DynamicsSettings, seconds: f64, period: f64) {
+        // Low notes need more time. Moving the gain within a single wave would change its
+        // shape, which sounds distorted.
         let attack = settings.attack.unwrap_or(0.005 + 1.5 * period);
         let auto_release = 0.08 + 8.0 * period;
         let approach = |value: &mut f64, target: f64, rise: f64, fall: f64| {
             let time = if target > *value { rise } else { fall };
-            *value += (target - *value) * share(seconds, time);
+            *value += (target - *value) * smoothing(seconds, time);
         };
         approach(&mut self.sustained, target, 0.4, 5.0 * auto_release);
-        // After a short peak, `sustained` is still low, so the gain returns
-        // quickly. After a long loud passage, it holds the gain back.
+        // After a short peak, `sustained` is still low, so the gain returns quickly. After a
+        // long loud passage, it holds the gain back.
         let target = match settings.release {
             None => target.max(self.sustained.min(self.amount)),
             Some(_) => target,
@@ -210,14 +223,14 @@ impl Average {
         let seconds = seconds * weight;
         self.heard = (self.heard + seconds).min(AVERAGE_TIME);
         // In the beginning there is little to look back at, so it moves fast.
-        self.level_db += (level_db - self.level_db) * share(seconds, self.heard.max(0.02));
+        self.level_db += (level_db - self.level_db) * smoothing(seconds, self.heard.max(0.02));
     }
 }
 
 /// Thresholds at the same distance from an average level.
 ///
-/// They are farther apart than the range is large, so that a louder input never
-/// makes a quieter output. The smooth curve needs 1.5 times the range for that.
+/// They are farther apart than the range is large, so that a louder input never makes a
+/// quieter output. The smooth curve needs 1.5 times the range for that.
 fn around(level_db: f64, range_db: f64) -> [f64; 2] {
     let half = (1.5 * range_db.abs() + 3.0) / 2.0;
     [level_db - half, level_db + half]
@@ -229,19 +242,9 @@ fn amount(level: f64, [low, high]: [f64; 2], curve: Curve) -> f64 {
     let x = ((level - low) / (high - low).max(1e-6)).clamp(0.0, 1.0);
     match curve {
         Curve::Linear => x,
+        // This polynomial is often called "smoothstep".
         Curve::Smooth => x * x * (3.0 - 2.0 * x),
     }
-}
-
-/// How much of the way to its target a value covers in `seconds`, if it needs
-/// `time` for 63 %.
-fn share(seconds: f64, time: f64) -> f64 {
-    1.0 - (-seconds / time).exp()
-}
-
-/// The frequency in the middle of what can be heard of a range.
-fn center(range: &FrequencyRange) -> f64 {
-    (range.low.max(20.0) * range.high.min(20_000.0)).sqrt()
 }
 
 #[cfg(test)]

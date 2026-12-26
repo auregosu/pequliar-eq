@@ -1,18 +1,14 @@
-// Copyright (C) 2026 Aureliusz Litwin
+// Copyright (C) 2026 The Pequliar EQ contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What a project remembers about the window. None of this changes the sound.
 //!
 //! Saved projects contain these fields by name, so renaming one resets it.
 
+use pequliar_dsp::Version;
 use serde::{Deserialize, Serialize};
 
-use super::{
-    DEFAULT_SIZE,
-    edit::SavedValues,
-    meter::Mode,
-    spectrum::{Compared, Source},
-};
+use super::{DEFAULT_SIZE, analyzer::Source, edit::SavedValues, meter::Mode};
 use crate::choices::Sound;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,6 +43,8 @@ pub struct AnalyzerSettings {
     pub tilt: f32,
     /// In samples.
     pub window_size: usize,
+    /// Every frequency shows the average over this part of an octave around it. 0 is off.
+    pub smoothing: f32,
     /// How fast the picture falls after a loud moment, in dB per second.
     pub fall_rate: f32,
     /// What the user chose. If no band uses that sound any more, the graph shows the
@@ -64,6 +62,14 @@ pub struct ChosenRate {
 }
 
 impl UiState {
+    pub fn version(&self) -> Version {
+        if self.b_is_active {
+            Version::B
+        } else {
+            Version::A
+        }
+    }
+
     /// Whether the meter has to listen even while the window is closed.
     pub fn needs_whole_track(&self) -> bool {
         self.meter == Mode::Integrated
@@ -89,9 +95,10 @@ impl AnalyzerSettings {
 
     /// Which of the two spectra of `source` to show.
     pub fn shown(&mut self, source: Source) -> [&mut bool; 2] {
-        match source.compared() {
-            Compared::BeforeAndAfter(_) => [&mut self.show_input, &mut self.show_output],
-            Compared::Two(..) | Compared::Tracks(_) => self.show_parts.each_mut(),
+        if source.is_before_and_after() {
+            [&mut self.show_input, &mut self.show_output]
+        } else {
+            self.show_parts.each_mut()
         }
     }
 }
@@ -120,6 +127,7 @@ impl Default for AnalyzerSettings {
             range: 90.0,
             tilt: 4.5,
             window_size: 4_096,
+            smoothing: 0.0,
             fall_rate: 40.0,
             source: Source::Full,
             chosen_rate: None,
@@ -129,23 +137,20 @@ impl Default for AnalyzerSettings {
 
 #[cfg(test)]
 mod tests {
-    use nice_plug::params::persist::deserialize_field;
-
     use super::*;
+    use crate::editor::analyzer::SMOOTHING_WIDTHS;
 
     #[test]
-    fn old_projects_keep_the_other_settings() {
-        let auxiliary = Source::Tracks(Sound::Channels34);
-        for (old, new) in [
-            (r#""Mid""#, Source::Full),
-            (r#""AuxiliaryAndTrack""#, Source::Full),
-            (r#"{"Tracks":"Channel6"}"#, auxiliary),
-        ] {
-            let saved =
-                format!(r#"{{"gain_range":6.0,"analyzer":{{"source":{old},"range":60.0}}}}"#);
-            let state: UiState = deserialize_field(&saved).unwrap();
-            assert_eq!(state.analyzer.source, new);
-            assert_eq!((state.gain_range, state.analyzer.range), (6.0, 60.0));
+    fn a_project_keeps_the_exact_smoothing() {
+        // Otherwise, the settings wouldn't show which one is chosen.
+        for (smoothing, name) in SMOOTHING_WIDTHS {
+            let settings = AnalyzerSettings {
+                smoothing,
+                ..Default::default()
+            };
+            let saved = serde_json::to_string(&settings).unwrap();
+            let settings: AnalyzerSettings = serde_json::from_str(&saved).unwrap();
+            assert_eq!(settings.smoothing, smoothing, "{name}");
         }
     }
 

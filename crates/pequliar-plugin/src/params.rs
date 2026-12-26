@@ -1,23 +1,23 @@
-// Copyright (C) 2026 Aureliusz Litwin
+// Copyright (C) 2026 The Pequliar EQ contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Everything the DAW can automate and save.
 
 use std::sync::{Arc, Mutex};
 
-use nice_plug::{plugin::ParamValue, prelude::*};
-use pequliar_dsp::{DynamicsSettings, FilterSettings, FrequencyRange, Placement, Shape};
+use nice_plug::prelude::*;
+use pequliar_dsp::{DynamicsSettings, FilterSettings, FrequencyRange, MAX_BANDS, Placement, Shape};
 
 use crate::{
+    audio::LONGEST_WITH_DYNAMICS,
     choices::{
         CurveChoice, DetectorRange, FilterLength, Phase, PlacementChoice, ShapeChoice, SlopeChoice,
         Sound,
     },
     editor::UiState,
-    linear::LONGEST_WITH_DYNAMICS,
 };
 
-pub const BAND_COUNT: usize = 24;
+pub const BAND_COUNT: usize = MAX_BANDS;
 pub const MIN_FREQUENCY: f32 = 10.0;
 pub const MAX_FREQUENCY: f32 = 20_000.0;
 /// Bands can lower the sound just as much, in dB.
@@ -37,8 +37,8 @@ const AUTO_ATTACK: f32 = 250.0;
 /// In milliseconds.
 const AUTO_RELEASE: f32 = 2_500.0;
 
-// Saved projects and automation refer to parameters by id, so never change one that
-// has been released. Some DAWs may also count them, so new ones go at the end.
+// Saved projects and automation refer to parameters by id. So never change an id after the
+// release of 0.2.0, which is the first version that is meant to last.
 
 #[derive(Params)]
 pub struct EqParams {
@@ -52,13 +52,6 @@ pub struct EqParams {
     #[id = "invert"]
     pub invert_phase: BoolParam,
 
-    // The ids inside get the band's number, such as "freq_1".
-    #[nested(array, group = "Band")]
-    pub bands: [BandParams; BAND_COUNT],
-
-    /// The same as in `bands`.
-    #[nested(array, group = "Band")]
-    dynamics: [Arc<DynamicsParams>; BAND_COUNT],
     #[id = "phase"]
     pub phase: EnumParam<Phase>,
     #[id = "length"]
@@ -69,6 +62,10 @@ pub struct EqParams {
     /// How strong all bands are, in percent. Their own settings stay the same.
     #[id = "scale"]
     pub scale: FloatParam,
+
+    // The ids inside get the band's number, such as "freq_1".
+    #[nested(array, group = "Band")]
+    pub bands: [BandParams; BAND_COUNT],
 }
 
 #[derive(Params)]
@@ -91,9 +88,8 @@ pub struct BandParams {
     pub gain: FloatParam,
     #[id = "q"]
     pub q: FloatParam,
-    /// These come after all other parameters, so the DAW gets them from
-    /// `EqParams`.
-    pub dynamics: Arc<DynamicsParams>,
+    #[nested]
+    pub dynamics: DynamicsParams,
 }
 
 /// How the gain of a band follows the sound.
@@ -126,15 +122,14 @@ pub struct DynamicsParams {
     /// The frequencies that the gain follows.
     #[id = "det_range"]
     pub detector_range: EnumParam<DetectorRange>,
-    #[id = "trig_low"]
+    #[id = "det_low"]
     pub detector_low: FloatParam,
-    #[id = "trig_high"]
+    #[id = "det_high"]
     pub detector_high: FloatParam,
 }
 
 impl Default for EqParams {
     fn default() -> Self {
-        let bands = std::array::from_fn(|index| BandParams::new(index + 1));
         Self {
             ui: Default::default(),
             // Not `make_bypass`: that makes it the DAW's own bypass button, and
@@ -152,8 +147,6 @@ impl Default for EqParams {
             .with_step_size(0.01)
             .with_unit(" dB"),
             invert_phase: BoolParam::new("Invert Phase", false),
-            dynamics: std::array::from_fn(|index| bands[index].dynamics.clone()),
-            bands,
             // Automating these would interrupt the sound at every change.
             phase: EnumParam::new("Phase", Phase::ZeroLatency).non_automatable(),
             filter_length: EnumParam::new("Filter Length", FilterLength::Samples8192)
@@ -171,6 +164,7 @@ impl Default for EqParams {
             .with_step_size(1.0)
             .with_value_to_string(formatters::v2s_f32_rounded(0))
             .with_unit("%"),
+            bands: std::array::from_fn(|index| BandParams::new(index + 1)),
         }
     }
 }
@@ -274,7 +268,7 @@ impl BandParams {
             )
             .with_smoother(smoothing())
             .with_value_to_string(formatters::v2s_f32_rounded(3)),
-            dynamics: Arc::new(DynamicsParams::new(number)),
+            dynamics: DynamicsParams::new(number),
         }
     }
 
@@ -478,18 +472,6 @@ fn limit_range(gain: f32, range: f32) -> f32 {
     (gain + range).clamp(-MAX_GAIN, MAX_GAIN) - gain
 }
 
-/// Brings a saved project up to date before it is loaded.
-pub fn update_state(state: &mut PluginState) {
-    for number in 1..=BAND_COUNT {
-        // This was a switch until the detector got a third range.
-        let was_custom = state.params.remove(&format!("custom_{number}"));
-        if matches!(was_custom, Some(ParamValue::Bool(true))) {
-            let custom = ParamValue::String("custom".to_owned());
-            state.params.insert(format!("det_range_{number}"), custom);
-        }
-    }
-}
-
 fn frequencies() -> FloatRange {
     FloatRange::Skewed {
         min: MIN_FREQUENCY,
@@ -540,41 +522,6 @@ mod tests {
             assert_eq!(read_time(text, 250.0), Some(time), "{text}");
         }
         assert_eq!(read_time("fast", 250.0), None);
-    }
-
-    /// Automation in old projects may depend on it.
-    #[test]
-    fn new_parameters_come_after_the_old_ones() {
-        let ids: Vec<String> = EqParams::default()
-            .param_map()
-            .into_iter()
-            .map(|(id, ..)| id)
-            .collect();
-        // Three for the whole EQ and eight for each band.
-        let old = 3 + 8 * BAND_COUNT;
-        assert_eq!(ids[..5], ["bypass", "output", "invert", "used_1", "on_1"]);
-        assert_eq!(ids[old - 1], "q_24");
-        assert_eq!(ids[old], "range_1");
-        let newest = ["phase", "length", "auto_gain", "scale"];
-        assert_eq!(ids[ids.len() - newest.len()..], newest);
-    }
-
-    #[test]
-    fn old_projects_keep_their_custom_ranges() {
-        let params = [("custom_1", true), ("custom_2", false)]
-            .map(|(id, is_on)| (id.to_owned(), ParamValue::Bool(is_on)));
-        let mut state = PluginState {
-            version: String::new(),
-            params: params.into(),
-            fields: Default::default(),
-        };
-        update_state(&mut state);
-        let saved: Vec<&String> = state.params.keys().collect();
-        assert_eq!(saved, ["det_range_1"]);
-        let ParamValue::String(range) = &state.params["det_range_1"] else {
-            panic!("not saved as a choice");
-        };
-        assert_eq!(DetectorRange::ids().unwrap()[1], range);
     }
 
     /// REAPER would turn its own bypass off again.

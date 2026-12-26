@@ -1,39 +1,15 @@
-// Copyright (C) 2026 Aureliusz Litwin
+// Copyright (C) 2026 The Pequliar EQ contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Runs a filter on stereo audio.
+//! Runs a filter on stereo audio, while its settings change.
 
-use crate::{
-    biquad::Biquad,
-    filter::{Cascade, FilterSettings, MAX_SECTIONS},
-};
-
-/// Everything that decides what a band does to the sound.
-pub type BandSettings = (FilterSettings, Placement);
-
-/// A band whose dynamics may have moved its gain.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MovedBand {
-    /// Without the dynamics.
-    pub settings: BandSettings,
-    /// How far the gain has moved, in dB.
-    pub shift_db: f64,
-}
-
-impl MovedBand {
-    /// What the band does now.
-    pub fn now(&self) -> BandSettings {
-        let (mut filter, placement) = self.settings;
-        filter.gain_db += self.shift_db;
-        (filter, placement)
-    }
-}
+use crate::filter::{Biquad, Cascade, FilterSettings, MAX_SECTIONS};
 
 /// How long a switch between two filters takes, in seconds.
 const FADE_TIME: f64 = 0.01;
-/// Copies of the sound are made in pieces of at most this many samples, because their
-/// size has to be known in advance.
-const CHUNK: usize = 64;
+/// Copies of the sound are made in pieces of at most this many samples, because their size
+/// has to be known in advance.
+pub(crate) const CHUNK: usize = 64;
 
 /// Which part of a stereo signal a band changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -49,8 +25,8 @@ pub enum Placement {
 }
 
 impl Placement {
-    /// Only this part of a left and right sample. The second number is zero for
-    /// parts with a single channel.
+    /// Only this part of a left and right sample. The second number is zero for parts with
+    /// a single channel.
     pub(crate) fn part_of(self, [left, right]: [f64; 2]) -> [f64; 2] {
         match self {
             Self::Stereo => [left, right],
@@ -78,43 +54,106 @@ impl Placement {
             }
         }
     }
+
+    /// What a band does to the frequencies that get `gain` from it, as a matrix. The first
+    /// row says how much of the left and right input goes to the left output.
+    pub(crate) fn matrix(self, gain: f64) -> [[f64; 2]; 2] {
+        // Changing the mid or side changes each channel, and adds some of the other one.
+        let (own, other) = ((gain + 1.0) / 2.0, (gain - 1.0) / 2.0);
+        match self {
+            Self::Stereo => [[gain, 0.0], [0.0, gain]],
+            Self::Left => [[gain, 0.0], [0.0, 1.0]],
+            Self::Right => [[1.0, 0.0], [0.0, gain]],
+            Self::Mid => [[own, other], [other, own]],
+            Self::Side => [[own, -other], [-other, own]],
+        }
+    }
+}
+
+/// Everything that decides what a band does to the sound.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BandSettings {
+    pub filter: FilterSettings,
+    pub placement: Placement,
+}
+
+impl From<FilterSettings> for BandSettings {
+    fn from(filter: FilterSettings) -> Self {
+        Self {
+            filter,
+            placement: Placement::Stereo,
+        }
+    }
 }
 
 /// One EQ band, running on stereo audio.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Band {
-    current: Voice,
-    /// The filter that is fading out.
-    previous: Voice,
+    sample_rate: f64,
+    /// `None` if the band does nothing.
+    settings: Option<BandSettings>,
+    filter: StereoFilter,
+    /// The filter that `filter` has replaced, while it fades out.
+    fading_out: StereoFilter,
+    /// How many samples that still takes.
     fade_left: u32,
-    fade_length: u32,
 }
 
 impl Band {
-    pub fn set_sample_rate(&mut self, sample_rate: f64) {
-        self.fade_length = (sample_rate * FADE_TIME) as u32;
+    pub fn new(sample_rate: f64) -> Self {
+        Self {
+            sample_rate,
+            settings: None,
+            filter: StereoFilter::default(),
+            fading_out: StereoFilter::default(),
+            fade_left: 0,
+        }
     }
 
-    /// Replaces the filter.
+    /// Changes the band. `None` makes it do nothing.
     ///
-    /// Small steps, such as those of a turning knob, happen gradually during the next
-    /// call of [`Self::process`]. A change of placement or of the kind of filter would
-    /// click, so those fade from the old filter to the new one.
-    ///
-    /// Set `same_kind` if only the frequency, gain or Q has changed.
-    pub fn set_filter(&mut self, cascade: Cascade, placement: Placement, same_kind: bool) {
-        let same_size = cascade.sections().len() == self.current.cascade.sections().len();
-        if same_kind && same_size && placement == self.current.placement {
-            self.current.move_to(cascade);
+    /// Small steps, such as those of a turning knob, happen gradually during the next call
+    /// of [`Self::process`]. A change of placement or of the kind of filter would click, so
+    /// those fade from the old filter to the new one.
+    pub fn set(&mut self, settings: Option<BandSettings>) {
+        if settings == self.settings {
             return;
         }
-        self.previous = std::mem::replace(&mut self.current, Voice::new(cascade, placement));
-        self.fade_left = self.fade_length;
+        if let (Some(new), Some(old)) = (settings, self.settings)
+            && new.placement == old.placement
+            && new.filter.is_like(&old.filter)
+        {
+            self.settings = settings;
+            self.filter.move_to(new.filter.design(self.sample_rate));
+        } else {
+            self.replace(settings);
+        }
+    }
+
+    /// Like [`Self::set`], but always fades. Use this for settings that have nothing to do
+    /// with the current ones. They can be far away, however similar the filter is.
+    pub fn replace(&mut self, settings: Option<BandSettings>) {
+        self.settings = settings;
+        let filter = settings.map_or_else(StereoFilter::default, |settings| {
+            let cascade = settings.filter.design(self.sample_rate);
+            StereoFilter::new(cascade, settings.placement)
+        });
+        self.fading_out = std::mem::replace(&mut self.filter, filter);
+        self.fade_left = self.fade_length();
+    }
+
+    fn fade_length(&self) -> u32 {
+        (self.sample_rate * FADE_TIME) as u32
     }
 
     /// Whether [`Self::process`] would leave the sound unchanged.
     pub fn is_idle(&self) -> bool {
-        self.fade_left == 0 && self.current.cascade.sections().is_empty()
+        self.fade_left == 0 && self.filter.cascade.sections().is_empty()
+    }
+
+    /// Whether the next call of [`Self::process`] makes a small step to new settings.
+    pub fn is_changing(&self) -> bool {
+        self.filter.moves_from.is_some()
     }
 
     /// Filters some left and right samples.
@@ -124,7 +163,7 @@ impl Band {
             self.fade(frames);
         }
         if !rest.is_empty() {
-            self.current.process(rest);
+            self.filter.process(rest);
         }
     }
 
@@ -133,10 +172,11 @@ impl Band {
         let mut copy = [[0.0; 2]; CHUNK];
         let old = &mut copy[..frames.len()];
         old.copy_from_slice(frames);
-        self.previous.process(old);
-        self.current.process(frames);
+        self.fading_out.process(old);
+        self.filter.process(frames);
+        let length = f64::from(self.fade_length());
         for (new, old) in frames.iter_mut().zip(old) {
-            let amount = f64::from(self.fade_left) / f64::from(self.fade_length);
+            let amount = f64::from(self.fade_left) / length;
             self.fade_left -= 1;
             for (new, old) in new.iter_mut().zip(old) {
                 *new += (*old - *new) * amount;
@@ -144,24 +184,25 @@ impl Band {
         }
     }
 
-    /// Forgets all past audio and finishes any fade.
+    /// Forgets all past audio and finishes any change.
     pub fn reset(&mut self) {
-        self.current.moves_from = None;
-        self.current.memory = Default::default();
+        self.filter.moves_from = None;
+        self.filter.memory = Default::default();
         self.fade_left = 0;
     }
 }
 
+/// A filter together with its memory of the sound.
 #[derive(Debug, Clone, Default)]
-struct Voice {
+struct StereoFilter {
     cascade: Cascade,
-    /// What it was before the last small step, if it isn't there yet.
+    /// What `cascade` was before the last small step, if it isn't there yet.
     moves_from: Option<Cascade>,
     placement: Placement,
     memory: [Biquad; MAX_SECTIONS],
 }
 
-impl Voice {
+impl StereoFilter {
     fn new(cascade: Cascade, placement: Placement) -> Self {
         Self {
             cascade,
@@ -171,8 +212,8 @@ impl Voice {
     }
 
     fn move_to(&mut self, cascade: Cascade) {
-        self.moves_from.get_or_insert(self.cascade);
-        self.cascade = cascade;
+        let old = std::mem::replace(&mut self.cascade, cascade);
+        self.moves_from.get_or_insert(old);
     }
 
     fn process(&mut self, frames: &mut [[f64; 2]]) {
@@ -195,16 +236,14 @@ impl Voice {
 
     fn filter(&mut self, frames: &mut [[f64; 2]]) {
         let sections = self.cascade.sections().iter().zip(&mut self.memory);
-        match self.moves_from.take() {
-            Some(from) => {
-                for ((to, memory), from) in sections.zip(from.sections()) {
-                    memory.glide(from, to, frames);
-                }
+        if let Some(from) = &self.moves_from {
+            for ((to, memory), from) in sections.zip(from.sections()) {
+                memory.glide(from, to, frames);
             }
-            None => {
-                for (section, memory) in sections {
-                    memory.process(section, frames);
-                }
+            self.moves_from = None;
+        } else {
+            for (section, memory) in sections {
+                memory.process(section, frames);
             }
         }
     }

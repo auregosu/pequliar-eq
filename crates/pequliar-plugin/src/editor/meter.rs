@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Aureliusz Litwin
+// Copyright (C) 2026 The Pequliar EQ contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The output meter.
@@ -13,8 +13,8 @@ use pequliar_dsp::Readings;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    icons::Icon,
     skin::{colors, framed},
+    widgets::Icon,
 };
 use crate::shared::Shared;
 
@@ -259,7 +259,7 @@ pub fn tab(ui: &mut Ui, area: Rect, is_shown: &mut bool) {
     ui.painter().rect_filled(area, corners, fill);
     // It points to where the meter goes.
     let arrow = if *is_shown { Icon::Down } else { Icon::Up };
-    arrow.paint(ui.painter(), area.center(), 16.0, color);
+    arrow.draw(ui.painter(), area.center(), 16.0, color);
 }
 
 fn number(level: f32) -> String {
@@ -293,7 +293,7 @@ fn mode_button(ui: &mut Ui, area: Rect, mode: &mut Mode) {
             menu.0
         });
         let arrow = response.rect.right_center() - vec2(5.0, 0.0);
-        Icon::Down.paint(ui.painter(), arrow, 9.0, colors().text);
+        Icon::Down.draw(ui.painter(), arrow, 9.0, colors().text);
     });
 }
 
